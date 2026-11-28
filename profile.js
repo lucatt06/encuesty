@@ -36,6 +36,14 @@ module.exports = function (ctx) {
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS kb_docs BOOLEAN NOT NULL DEFAULT false;
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS agent_key TEXT;
       CREATE UNIQUE INDEX IF NOT EXISTS clients_agent_key_idx ON clients (agent_key) WHERE agent_key IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS client_members (
+        id SERIAL PRIMARY KEY,
+        client_id INT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS client_members_email_idx ON client_members (lower(email));
       CREATE TABLE IF NOT EXISTS agent_calls (
         id SERIAL PRIMARY KEY,
         client_id INT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
@@ -358,11 +366,21 @@ module.exports = function (ctx) {
   }
 
   /* ---------- perfil del cliente ---------- */
+  // Un correo puede ser el principal de una empresa o uno de sus colaboradores (varias personas, la misma empresa)
+  async function findClientByEmail(email) {
+    const e = String(email || '').trim().toLowerCase();
+    const c = (await pool.query('SELECT * FROM clients WHERE lower(email)=$1', [e])).rows[0];
+    if (c) return { client: c, member: null };
+    const m = (await pool.query('SELECT * FROM client_members WHERE lower(email)=$1', [e])).rows[0];
+    if (!m) return null;
+    const cc = (await pool.query('SELECT * FROM clients WHERE id=$1', [m.client_id])).rows[0];
+    return cc ? { client: cc, member: m } : null;
+  }
   async function perfilAuth(req, res, next) {
     const t = readToken(cookies(req).enc_perfil);
     const c = t && t.c ? (await pool.query('SELECT * FROM clients WHERE id=$1', [t.c])).rows[0] : null;
     if (!c) return res.status(401).json({ error: 'Sesión expirada', relogin: true });
-    req.client = c; next();
+    req.client = c; req.memberId = t && t.m ? t.m : null; next();
   }
   app.get(['/perfil', '/mi-empresa'], (req, res) => res.sendFile(path.join(PUB, 'perfil.html')));
   app.post('/api/perfil/start', async (req, res) => {
@@ -370,13 +388,13 @@ module.exports = function (ctx) {
       if (rateLimit('pstart:' + req.ip, 30, 10 * 60 * 1000)) return res.status(429).json({ error: 'Demasiados intentos. Espera unos minutos.' });
       const email = String(req.body.email || '').trim().toLowerCase(), name = String(req.body.name || '').trim(), company = String(req.body.company || '').trim();
       if (!validEmail(email)) return res.status(400).json({ error: 'Escribe un correo válido.' });
-      let c = (await pool.query('SELECT * FROM clients WHERE email=$1', [email])).rows[0];
+      const found = await findClientByEmail(email); let c = found && found.client; const member = found && found.member;
       if (!c) {
         if (!name || !company) return res.json({ needName: true });
         c = (await pool.query('INSERT INTO clients (email,name,company) VALUES ($1,$2,$3) RETURNING *', [email, name.slice(0, 120), company.slice(0, 120)])).rows[0];
       }
-      setCookie(res, 'enc_perfil', makeToken({ c: c.id }), 90);
-      res.json({ ok: true, name: c.name });
+      setCookie(res, 'enc_perfil', makeToken({ c: c.id, ...(member ? { m: member.id } : {}) }), 90);
+      res.json({ ok: true, name: member && member.name ? member.name : c.name });
     } catch (e) { console.error(e); res.status(500).json({ error: 'Error del servidor.' }); }
   });
   // El admin entra a "Mi empresa" como ese cliente (en otra pestaña) para ver y editar lo mismo que el cliente.
@@ -393,7 +411,8 @@ module.exports = function (ctx) {
     const surveys = (await pool.query(`SELECT s.slug, s.title, r.status, r.completed_at FROM responses r JOIN surveys s ON s.id=r.survey_id
       WHERE r.client_id=$1 AND left(s.slug,2)<>'__' AND s.published ORDER BY r.started_at`, [c.id])).rows;
     const faqs = (await pool.query("SELECT * FROM client_faqs WHERE client_id=$1 AND sync_state<>'delete' ORDER BY id", [c.id])).rows.map(faqRow);
-    res.json({ admin: !!(readToken(cookies(req).enc_perfil) || {}).adm, name: c.name, company: c.company || '', email: c.email, surveys, faqs, faqMax: FAQ_MAX,
+    const mem = req.memberId ? (await pool.query('SELECT name, email FROM client_members WHERE id=$1 AND client_id=$2', [req.memberId, c.id])).rows[0] : null;
+    res.json({ admin: !!(readToken(cookies(req).enc_perfil) || {}).adm, name: (mem && mem.name) || c.name, company: c.company || '', email: mem ? mem.email : c.email, surveys, faqs, faqMax: FAQ_MAX,
       connected: !!(c.ghl_token_enc && c.ghl_kb_id), syncedAt: c.kb_synced_at, syncError: !!c.kb_error, pendingSync: !!c.kb_dirty_at });
   });
   function faqInput(body) {
@@ -451,6 +470,7 @@ module.exports = function (ctx) {
     const faqs = (await pool.query("SELECT * FROM client_faqs WHERE client_id=$1 AND sync_state<>'delete' ORDER BY id", [id])).rows;
     return {
       client: { id: c.id, name: c.name, company: c.company || '', email: c.email },
+      members: (await pool.query('SELECT id, email, name, created_at FROM client_members WHERE client_id=$1 ORDER BY id', [id])).rows,
       ghl: { hasToken: !!c.ghl_token_enc, locationId: c.ghl_location_id || '', kbId: c.ghl_kb_id || '', connected: !!(c.ghl_token_enc && c.ghl_kb_id), syncedAt: c.kb_synced_at, error: c.kb_error, dirty: !!c.kb_dirty_at, kbDocs: !!c.kb_docs },
       docs: docRows.map((f) => ({ id: f.id, code: `DOC-${f.id}`, filename: f.filename, size: Number(f.size), origSize: f.orig_size ? Number(f.orig_size) : null, description: f.description || '', project: keyToProj.get(f.question_id) })),
       kbUrl: `${publicBase()}/kb/${token}`,
@@ -500,6 +520,23 @@ module.exports = function (ctx) {
     await pool.query('UPDATE clients SET ghl_token_enc=NULL, ghl_location_id=NULL, ghl_kb_id=NULL, kb_dirty_at=NULL, kb_error=NULL, kb_synced_at=NULL WHERE id=$1', [req.params.id]);
     await pool.query("DELETE FROM client_faqs WHERE client_id=$1 AND sync_state='delete'", [req.params.id]);
     await pool.query("UPDATE client_faqs SET sync_state='local', ghl_faq_id=NULL, sync_error=NULL WHERE client_id=$1", [req.params.id]);
+    res.json({ ok: true });
+  });
+  // Personas con acceso a la misma empresa (varios correos, un solo perfil)
+  app.post('/api/admin/clients/:id/members', adminAuth, async (req, res) => {
+    const email = String(req.body.email || '').trim().toLowerCase(), name = String(req.body.name || '').trim().slice(0, 120);
+    if (!validEmail(email)) return res.status(400).json({ error: 'Escribe un correo válido.' });
+    if (!name) return res.status(400).json({ error: 'Escribe el nombre de la persona.' });
+    const cl = (await pool.query('SELECT id FROM clients WHERE id=$1', [req.params.id])).rows[0]; if (!cl) return res.status(404).json({ error: 'No existe' });
+    const prim = (await pool.query('SELECT id, name FROM clients WHERE lower(email)=$1', [email])).rows[0];
+    if (prim) return res.status(409).json({ error: prim.id === cl.id ? 'Ese correo ya es el principal de esta empresa.' : `Ese correo ya está registrado como otra empresa (${prim.name}).` });
+    const dup = (await pool.query('SELECT client_id FROM client_members WHERE lower(email)=$1', [email])).rows[0];
+    if (dup) return res.status(409).json({ error: dup.client_id === cl.id ? 'Esa persona ya tiene acceso a esta empresa.' : 'Ese correo ya tiene acceso a otra empresa.' });
+    await pool.query('INSERT INTO client_members (client_id, email, name) VALUES ($1,$2,$3)', [cl.id, email, name]);
+    res.json({ ok: true, members: (await pool.query('SELECT id, email, name, created_at FROM client_members WHERE client_id=$1 ORDER BY id', [cl.id])).rows });
+  });
+  app.delete('/api/admin/clients/:id/members/:mid', adminAuth, async (req, res) => {
+    await pool.query('DELETE FROM client_members WHERE id=$1 AND client_id=$2', [req.params.mid, req.params.id]);
     res.json({ ok: true });
   });
   app.put('/api/admin/clients/:id', adminAuth, async (req, res) => {
@@ -758,5 +795,5 @@ module.exports = function (ctx) {
     res.json({ ok: checks.every((x) => x.ok), checks });
   });
 
-  return { VIRTUAL, init, setBase, virtualAuth, virtualPayload, virtualSave, resolveVirtualFile, afterAnswers, markKbDirty, syncClient };
+  return { findClientByEmail, VIRTUAL, init, setBase, virtualAuth, virtualPayload, virtualSave, resolveVirtualFile, afterAnswers, markKbDirty, syncClient };
 };

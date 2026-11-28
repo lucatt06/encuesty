@@ -205,6 +205,13 @@ async function viewClient(id) {
   const g = d.ghl; curLoc = g.locationId || "";
   $.innerHTML = `<p><a href="#/clientes" style="color:var(--brand)">← Clientes</a></p>
     <div class="spread"><div><h1>${esc(d.client.name)}</h1><p class="muted">${d.client.company ? esc(d.client.company) + ' · ' : ''}${esc(d.client.email)}</p></div><div class="row"><a class="btn sm" href="/api/admin/clients/${id}/ver-empresa" target="_blank" rel="noopener" title="Abre Mi empresa como la ve este cliente; lo que edites queda guardado en su perfil">Ver empresa</a>${ghlPill({ connected: g.connected, kb_error: g.error })}<button class="sm" onclick="renameClient(${id},'${esc(d.client.company || '').replace(/'/g, '')}')">Editar nombre y empresa</button><button class="danger sm" onclick="delClient(${id},'${esc(d.client.name).replace(/'/g, '')}')">Eliminar cliente</button></div></div>
+    <div class="card"><h2>Personas con acceso a esta empresa (${1 + (d.members || []).length})</h2>
+      <p class="muted" style="margin:0 0 8px">Todas entran con su propio correo, ven el mismo perfil (proyectos, preguntas y archivos) y pueden editarlo juntas.</p>
+      <table><tr><th>Nombre</th><th>Correo</th><th></th></tr>
+        <tr><td>${esc(d.client.name)}</td><td>${esc(d.client.email)}</td><td><span class="pill ok">Principal</span></td></tr>
+        ${(d.members || []).map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.email)}</td><td><button class="sm danger" onclick="delMember(${id},${m.id},'${esc(m.name).replace(/'/g, '')}')">Quitar acceso</button></td></tr>`).join('')}</table>
+      <div class="row" style="margin-top:10px"><input type="text" id="mname" placeholder="Nombre" style="flex:1;min-width:140px"><input type="email" id="memail" placeholder="correo@ejemplo.com" style="flex:1.4;min-width:200px"><button class="primary" onclick="addMember(${id}, this)">Agregar persona</button></div>
+      <div class="error" id="merr"></div></div>
     <div class="card"><h2>Conexión con la subcuenta de GHL</h2>
       <p class="muted" style="margin:0 0 10px">Pega el token de API (Private Integration) y el Location ID de la subcuenta de este cliente. Necesita permisos de <b>knowledge-bases</b> (lectura y escritura). El token se guarda cifrado y no se vuelve a mostrar.</p>
       <div class="row"><div style="flex:2;min-width:240px"><label class="s">Token de API</label><input type="password" id="gtok" autocomplete="off" placeholder="${g.hasToken ? '•••••••• guardado (déjalo vacío para conservarlo)' : 'pega aquí el token'}"></div>
@@ -311,6 +318,12 @@ async function syncNow(id, btn) {
   catch (e) { msg.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   btn.disabled = false;
 }
+async function addMember(id, btn) {
+  const name = document.getElementById('mname').value.trim(), email = document.getElementById('memail').value.trim(); btn.disabled = true;
+  try { await api('/clients/' + id + '/members', { method: 'POST', body: JSON.stringify({ name, email }) }); viewClient(id); }
+  catch (e) { document.getElementById('merr').textContent = e.message; btn.disabled = false; }
+}
+async function delMember(id, mid, name) { if (confirm('¿Quitarle el acceso a ' + name + '? Su cuenta no borra nada de la empresa.')) { await api('/clients/' + id + '/members/' + mid, { method: 'DELETE' }); viewClient(id); } }
 async function renameClient(id, curCo = '') {
   const cur = document.querySelector('h1').textContent;
   const n = prompt('Nombre de la persona (así se ve en el panel y en su perfil):', cur);

@@ -209,8 +209,8 @@ app.post('/api/s/:slug/start', async (req, res) => {
     const name = String(req.body.name || '').trim();
     if (!validEmail(email)) return res.status(400).json({ error: 'Escribe un correo válido.' });
 
-    let { rows } = await pool.query('SELECT * FROM clients WHERE email=$1', [email]);
-    let client = rows[0];
+    const found = await profile.findClientByEmail(email);
+    let client = found && found.client; const member = found && found.member;
     if (!client) {
       if (!name) return res.json({ needName: true });
       client = (await pool.query('INSERT INTO clients (email,name) VALUES ($1,$2) RETURNING *', [email, name.slice(0, 120)])).rows[0];
@@ -220,8 +220,8 @@ app.post('/api/s/:slug/start', async (req, res) => {
        ON CONFLICT (survey_id, client_id) DO UPDATE SET survey_id=EXCLUDED.survey_id RETURNING *`,
       [s.id, client.id])).rows[0];
     setCookie(res, 'enc_' + s.id, makeToken({ r: r.id, s: s.id }), 90);
-    setCookie(res, 'enc_perfil', makeToken({ c: client.id }), 90);
-    res.json({ ok: true, name: client.name, ...(await responsePayload(s, r)) });
+    setCookie(res, 'enc_perfil', makeToken({ c: client.id, ...(member ? { m: member.id } : {}) }), 90);
+    res.json({ ok: true, name: (member && member.name) || client.name, ...(await responsePayload(s, r)) });
   } catch (e) { console.error(e); res.status(500).json({ error: 'Error del servidor.' }); }
 });
 
