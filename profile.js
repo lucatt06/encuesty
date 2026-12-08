@@ -602,7 +602,11 @@ module.exports = function (ctx) {
       const best = ranked[0];
       if (!best || best.s < 0.6) { out.notFound.push(String(raw).trim()); continue; }
       const close = ranked.filter((r) => r.s >= 0.6 && r.s >= best.s - 0.2);
-      if (close.length > 1) out.ambiguous.push({ pedido: String(raw).trim(), opciones: close.slice(0, 5).map((r) => label(r.d)) });
+      // varias opciones del mismo proyecto: si piden en plural ("fotos", "planos") o todas se llaman igual, se envían todas
+      const head = String(raw).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').split(/[^a-z0-9]+/).find((w) => w && !STOP.has(w)) || '';
+      const sameDesc = new Set(close.map((r) => toks(r.d.description).join(' '))).size === 1;
+      if (close.length > 1 && new Set(close.map((r) => r.d.project)).size === 1 && (sameDesc || (head.length > 3 && head.endsWith('s')))) close.forEach((r) => add(r.d));
+      else if (close.length > 1) out.ambiguous.push({ pedido: String(raw).trim(), opciones: close.slice(0, 5).map((r) => label(r.d)) });
       else add(best.d);
     }
     return out;
