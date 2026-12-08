@@ -220,6 +220,17 @@ module.exports = function (ctx) {
 
   /* ---------- texto de los proyectos (para el web crawler de GHL y el panel) ---------- */
   const nl = (s) => esc(s).replace(/\n/g, '<br>');
+  // Un "documento" = todos los archivos de un proyecto con la misma descripción (categoría – detalle). Código: DOC-<id del primero>.
+  function groupDocs(rows) {
+    const m = new Map();
+    for (const f of rows) {
+      const k = `${f.question_id}\n${T(f.description).toLowerCase()}`;
+      if (!m.has(k)) m.set(k, { id: f.id, code: `DOC-${f.id}`, question_id: f.question_id, description: T(f.description), files: [] });
+      m.get(k).files.push(f);
+    }
+    return [...m.values()];
+  }
+  const docTxt = (g) => `${T(g.description)}${g.files.length > 1 ? `, ${g.files.length} archivos` : ''}`;
   async function kbHtml(client) {
     const co = T(client.company) || client.name;
     const projs = (await clientProjects(client.id)).filter((x) => !isBlank(x.project));
@@ -227,7 +238,7 @@ module.exports = function (ctx) {
     if (client.kb_docs) {
       const fr = await pool.query(`SELECT f.id, f.question_id, f.description FROM files f JOIN responses r ON r.id=f.response_id
         WHERE r.client_id=$1 AND length(trim(coalesce(f.description,'')))>0 ORDER BY f.id`, [client.id]);
-      for (const f of fr.rows) { if (!docsByKey.has(f.question_id)) docsByKey.set(f.question_id, []); docsByKey.get(f.question_id).push(f); }
+      for (const g of groupDocs(fr.rows)) { if (!docsByKey.has(g.question_id)) docsByKey.set(g.question_id, []); docsByKey.get(g.question_id).push(g); }
     }
     // Cada dato lleva el nombre del proyecto: GHL parte el texto en trozos y cada trozo debe saber a que proyecto pertenece.
     const body = projs.map((x, i) => {
@@ -245,7 +256,7 @@ module.exports = function (ctx) {
         + (T(p.payment) ? line('Plan de pago', esc(T(p.payment).split(/\r?\n+/).map((x) => x.trim()).filter(Boolean).join('; '))) : '')
         + (am.length ? line('Amenidades', esc(am.join(', '))) : '')
         + (T(p.notes) ? line('Notas', esc(T(p.notes).split(/\r?\n+/).map((x) => x.trim()).filter(Boolean).join(' '))) : '')
-        + (docs.length ? line(docs.length > 1 ? 'Documentos que se pueden enviar al cliente' : 'Documento que se puede enviar al cliente', docs.map((d) => `DOC-${d.id} (${esc(T(d.description))})`).join('; ')) : '')
+        + (docs.length ? line(docs.length > 1 ? 'Documentos que se pueden enviar al cliente' : 'Documento que se puede enviar al cliente', docs.map((d) => `${d.code} (${esc(docTxt(d))})`).join('; ')) : '')
         + '</section>';
     }).join('\n');
     return `<!doctype html>\n<html lang="es">\n<head>\n<meta charset="utf-8">\n<title>Proyectos de ${esc(co)}</title>\n</head>\n<body>\n<h1>Proyectos de ${esc(co)}</h1>\n`
@@ -467,12 +478,13 @@ module.exports = function (ctx) {
     const keyToProj = new Map(allProjs.map((x, i) => [`${x.qid}#${x.uid}`, T(x.project.name) || `Proyecto ${i + 1}`]));
     const docRows = (await pool.query(`SELECT f.id, f.question_id, f.filename, f.size, f.orig_size, f.description FROM files f JOIN responses r ON r.id=f.response_id
       WHERE r.client_id=$1 AND f.question_id LIKE '%#%' ORDER BY f.id`, [id])).rows.filter((f) => keyToProj.has(f.question_id));
+    const groupOf = new Map(); for (const g of groupDocs(docRows.filter((f) => T(f.description)))) for (const f of g.files) groupOf.set(f.id, g.code);
     const faqs = (await pool.query("SELECT * FROM client_faqs WHERE client_id=$1 AND sync_state<>'delete' ORDER BY id", [id])).rows;
     return {
       client: { id: c.id, name: c.name, company: c.company || '', email: c.email },
       members: (await pool.query('SELECT id, email, name, created_at FROM client_members WHERE client_id=$1 ORDER BY id', [id])).rows,
       ghl: { hasToken: !!c.ghl_token_enc, locationId: c.ghl_location_id || '', kbId: c.ghl_kb_id || '', connected: !!(c.ghl_token_enc && c.ghl_kb_id), syncedAt: c.kb_synced_at, error: c.kb_error, dirty: !!c.kb_dirty_at, kbDocs: !!c.kb_docs },
-      docs: docRows.map((f) => ({ id: f.id, code: `DOC-${f.id}`, filename: f.filename, size: Number(f.size), origSize: f.orig_size ? Number(f.orig_size) : null, description: f.description || '', project: keyToProj.get(f.question_id) })),
+      docs: docRows.map((f) => ({ id: f.id, code: groupOf.get(f.id) || `DOC-${f.id}`, filename: f.filename, size: Number(f.size), origSize: f.orig_size ? Number(f.orig_size) : null, description: f.description || '', project: keyToProj.get(f.question_id) })),
       kbUrl: `${publicBase()}/kb/${token}`,
       projects: projs.map((x, i) => ({ origin: x.slug === PROFILE_SLUG ? 'Perfil' : x.title, text: projectText(x.project, i + 1) })),
       faqs: faqs.map((f) => ({ id: f.id, question: f.question, answer: f.answer, state: f.sync_state, error: f.sync_error })),
@@ -586,9 +598,9 @@ module.exports = function (ctx) {
     const names = new Map(projs.map((x, i) => [`${x.qid}#${x.uid}`, T(x.project.name) || `Proyecto ${i + 1}`]));
     const { rows } = await pool.query(`SELECT f.id, f.filename, f.mime, f.size, f.description, f.question_id, f.s3_key FROM files f JOIN responses r ON r.id=f.response_id
       WHERE r.client_id=$1 AND f.question_id LIKE '%#%' AND length(trim(coalesce(f.description,'')))>0 ORDER BY f.id`, [clientId]);
-    return rows.filter((f) => names.has(f.question_id)).map((f) => ({ ...f, code: `DOC-${f.id}`, project: names.get(f.question_id), set: new Set([...toks(f.description), ...toks(names.get(f.question_id))]) }));
+    return groupDocs(rows.filter((f) => names.has(f.question_id))).map((g) => ({ ...g, ids: new Set(g.files.map((f) => f.id)), project: names.get(g.question_id), set: new Set([...toks(g.description), ...toks(names.get(g.question_id))]) }));
   }
-  const label = (d) => `${d.code} · ${T(d.description)} (${d.project})`;
+  const label = (d) => `${d.code} · ${d.files ? docTxt(d) : T(d.description)} (${d.project})`;
   function resolveRequests(rawList, docs, project) {
     const out = { send: [], notFound: [], ambiguous: [] }; const seen = new Set();
     let pool_ = docs;
@@ -596,7 +608,7 @@ module.exports = function (ctx) {
     const add = (d) => { if (!seen.has(d.id)) { seen.add(d.id); out.send.push(d); } };
     for (const raw of rawList) {
       const codes = [...String(raw).matchAll(/DOC-?\s*(\d+)/gi)].map((m) => Number(m[1]));
-      if (codes.length) { for (const id of codes) { const d = docs.find((x) => x.id === id); if (d) add(d); else out.notFound.push(`DOC-${id}`); } continue; }
+      if (codes.length) { for (const id of codes) { const d = docs.find((x) => x.ids.has(id)); if (d) add(d); else out.notFound.push(`DOC-${id}`); } continue; }
       const q = toks(raw); if (!q.length) continue;
       const ranked = pool_.map((d) => ({ d, s: score(q, d.set) })).sort((a, b) => b.s - a.s);
       const best = ranked[0];
@@ -740,12 +752,13 @@ module.exports = function (ctx) {
     if (ch.error) return reply({ ok: false, estado: 'error', ...base, mensaje: `No pude enviarlo: ${ch.error}. No digas que lo enviaste: dile que un asesor se lo manda enseguida.` });
     // Se envía y se espera el resultado real (hasta ~7 s, por el límite de 10 s de GHL) para poder decirle al agente la verdad.
     const results = [];
-    const work = (async () => { for (let i = 0; i < r.send.length; i++) { const x = await sendOne(c, row.id, contactId, ch, r.send[i]); results.push({ d: r.send[i], ok: x.ok }); if (i < r.send.length - 1) await sleepMs(500); } })();
+    const items = r.send.flatMap((g) => g.files.map((f) => ({ ...f, code: g.code, description: g.description, g })));
+    const work = (async () => { for (let i = 0; i < items.length; i++) { const x = await sendOne(c, row.id, contactId, ch, items[i]); results.push({ d: items[i].g, ok: x.ok }); if (i < items.length - 1) await sleepMs(500); } })();
     const finished = await Promise.race([work.then(() => true), sleepMs(7000).then(() => false)]);
-    const okL = results.filter((x) => x.ok).map((x) => label(x.d)), badL = results.filter((x) => !x.ok).map((x) => label(x.d));
-    const pend = r.send.filter((d) => !results.some((x) => x.d === d)).map(label);
+    const okL = r.send.filter((g) => results.some((x) => x.d === g && x.ok)).map(label), badL = r.send.filter((g) => results.some((x) => x.d === g && !x.ok)).map(label);
+    const pend = r.send.filter((g) => results.filter((x) => x.d === g).length < g.files.length).map(label);
     const out = { canal: ch.label, enviados: okL, fallidos: badL, pendientes: pend, ...base };
-    const n = r.send.length, what = n === 1 ? 'el documento' : `los ${n} documentos`;
+    const n = r.send.length, nf = items.length, what = n === 1 ? (nf > 1 ? `el documento (${nf} archivos)` : 'el documento') : `los ${n} documentos (${nf} archivos)`;
     if (!finished) return reply({ ok: true, estado: 'enviando', ...out, mensaje: `Ya está en camino: se está enviando ${what} por este mismo chat (${ch.label}), uno por uno.` });
     if (!badL.length) return reply({ ok: true, estado: 'enviado', ...out, mensaje: `Ya se envió ${what} por este mismo chat (${ch.label}).` });
     if (!okL.length) return reply({ ok: false, estado: 'error', ...out, mensaje: 'No pude enviar el documento por este chat. No digas que lo enviaste: dile al cliente que un asesor se lo manda enseguida.' });

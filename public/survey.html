@@ -132,6 +132,7 @@ section:first-of-type .sec-h{border-top:0;margin-top:26px}
 .pj-head{margin-bottom:-2px}.pj-title{font-size:15px}
 .pj-card .pj-l{margin:6px 0 2px;font-size:12.5px}
 .pj-card input[type=text],.pj-card textarea{padding:6px 10px;font-size:13.5px;border-radius:9px}
+.pj-card .dg-head select{padding:6px 32px 6px 10px;font-size:13.5px;border-radius:9px;background-position:right 11px center}
 .pj-card textarea[data-f=notes]{min-height:78px;resize:vertical;line-height:1.4}
 .pj-card textarea[data-f=payment]{height:34px;min-height:34px;overflow:hidden;resize:none;line-height:1.35}
 .pj-grid3{gap:8px}
@@ -184,9 +185,19 @@ body.embed{background:transparent}
 .fv-body img,.fv-body video{max-width:100%;max-height:78vh;display:block}
 .fv-body iframe{width:100%;height:78vh;border:0;background:#fff}
 .fv-msg{padding:30px;text-align:center}
-.doc-desc{margin-top:6px}
-.pj-card .doc-desc.need{border-color:var(--warn)}
-.pj-card .doc-desc.bad{border-color:var(--err);background:#fff6f6}
+.dg{border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin:8px 0;background:#fff}
+.dg-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.dg-head select{flex:0 1 220px;min-width:170px;padding:11px 36px 11px 13px;border:1px solid var(--line);border-radius:14px;color:var(--ink);font:inherit;-webkit-appearance:none;appearance:none;background:#fff url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2712%27 height=%278%27%3E%3Cpath d=%27M1 1l5 5 5-5%27 fill=%27none%27 stroke=%27%23666%27 stroke-width=%271.6%27/%3E%3C/svg%3E") no-repeat right 14px center;cursor:pointer}
+.dg-head input{flex:1 1 200px;min-width:160px;width:auto}
+@media(max-width:620px){.dg-head select{flex:1 1 100%}}
+.dg-head .pj-x{margin-left:auto}
+.pj-card .dg select.need,.pj-card .dg input.need{border-color:var(--warn)}
+.pj-card .dg.bad select{border-color:var(--err);background:#fff6f6}
+.dg-files{margin:6px 0}
+.dg-file{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;padding:5px 0;border-top:1px dashed var(--line)}
+.dg-file:first-child{border-top:0}
+.dg-up.off{opacity:.45;cursor:not-allowed}
+.dg-n{font-size:12px;color:var(--muted);margin-left:2px}
 .doc-warn{color:var(--warn);font-size:12px;margin-top:4px}
 .doc-ok{color:var(--ok,#16a34a);font-size:12px;margin-top:4px}
 </style>
@@ -379,9 +390,8 @@ function projectCard(id, p, i) {
     <textarea rows="3" data-p="${i}" data-f="notes" maxlength="3000" placeholder="Pon aquí cualquier información útil e interesante que quieras que maneje tu agente sobre este proyecto.">${esc(p.notes)}</textarea>
     <div class="pj-media">
       <div class="pj-mt">Documentos del proyecto</div>
-      <div class="pj-mh">Brochure, planos, lista de precios, fotos… Tu agente de IA podrá enviárselos a tus clientes. <b>Describe cada archivo de forma específica.</b></div>
-      <div class="doc-list" id="fl-${esc(id + '#' + p.id)}">${state.files.filter(f => f.question_id === id + '#' + p.id).map(docRow).join('')}</div>
-      <label class="pj-up">+ Subir archivo<input type="file" multiple hidden accept="${DOC_ACCEPT}" data-file="${esc(id + '#' + p.id)}"></label>
+      <div class="pj-mh">Brochure, fotos, planos, lista de precios… Tu agente de IA podrá enviárselos a tus clientes. Crea un documento por cada cosa, elige su categoría y súbele todos los archivos que necesites (por ejemplo, un documento "Fotos" con 20 fotos).</div>
+      <div class="doc-list" id="fl-${esc(id + '#' + p.id)}">${docsHtml(id + '#' + p.id)}</div>
       <div class="pj-mh" style="margin-top:6px">PDF, imágenes o videos. Lo que pese más de 55 MB se comprime solo al subirlo, para que se pueda enviar por WhatsApp (puede tardar un poco).</div>
     </div>
   </div>`;
@@ -410,7 +420,7 @@ function bindProjects() {
       };
     });
     root.oninput = root.onchange = e => {
-      const t = e.target; if (t.dataset.desc !== undefined) return descInput(t);
+      const t = e.target;
       if (t.dataset.p === undefined) return;
       if (t.dataset.f === 'payment') grow(t);
       const arr = getProjects(id), p = arr[+t.dataset.p];
@@ -471,9 +481,6 @@ function docWarn(f) {
   return '';
 }
 const fvLink = f => `<button type="button" class="fv-link" data-viewfile="${f.id}" data-fname="${esc(f.filename)}" title="Ver archivo">${esc(f.filename)}</button>`;
-const docRow = f => `<div class="doc-row" data-fid="${f.id}"><div class="doc-top"><span class="doc-name">📎 ${fvLink(f)} <span class="muted">(${sizeTxt(Number(f.size))})</span></span><button type="button" class="pj-x" data-delfile="${f.id}">Quitar</button></div>
-  <input type="text" class="doc-desc ${String(f.description || '').trim() ? '' : 'need'}" data-desc="${f.id}" maxlength="150" value="${esc(f.description)}" placeholder="¿Qué archivo es este? Sé específico. Ej: Plano apartamento de 1 habitación" aria-label="Descripción del archivo">
-  ${docWarn(f) ? `<div class="doc-warn">${esc(docWarn(f))}</div>` : ''}</div>`;
 const descTimers = {};
 // Precio: pone comas de miles mientras se escribe, sin mover el cursor
 function fmtPrice(v) { return String(v).replace(/\d[\d,]*(?:\.\d*)?/g, run => { const [int, dec] = run.split('.'); const digits = int.replace(/,/g, ''); return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (dec !== undefined ? '.' + dec : ''); }); }
@@ -510,16 +517,100 @@ function openViewer(id, name) {
   document.body.appendChild(d); document.addEventListener('keydown', fvKey); d.querySelector('.fv-x').focus();
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-viewfile]'); if (b) openViewer(b.dataset.viewfile, b.dataset.fname); });
-function descInput(t) {
-  const fid = t.dataset.desc, f = state.files.find(x => String(x.id) === fid), v = t.value;
-  if (f) f.description = v;
-  t.classList.toggle('need', !v.trim()); if (v.trim()) t.classList.remove('bad');
-  setSaved('Guardando…'); clearTimeout(descTimers[fid]);
-  descTimers[fid] = setTimeout(async () => {
-    try { await api('/file/' + fid, { method: 'PUT', body: JSON.stringify({ description: v }) }); setSaved('✓ Guardado automáticamente'); }
-    catch { setSaved('⚠ No se pudo guardar la descripción'); }
-  }, 600);
+/* ---------- documentos del proyecto: categoría + detalle, varios archivos por documento ---------- */
+const DOC_CATS = ['Brochure', 'Fotos', 'Renders', 'Videos', 'Planos', 'Lista de precios', 'Plan de pago', 'Disponibilidad', 'Otro'];
+const pendingDocs = {}; // documentos nuevos sin archivos todavía, por proyecto
+const compNotes = {};   // aviso de compresión por archivo
+function parseLabel(l) {
+  l = String(l || '').trim(); if (!l) return { cat: '', detail: '' };
+  for (const c of DOC_CATS.slice(0, -1)) {
+    if (l.toLowerCase() === c.toLowerCase()) return { cat: c, detail: '' };
+    if (l.toLowerCase().startsWith(c.toLowerCase() + ' – ')) return { cat: c, detail: l.slice(c.length + 3).trim() };
+  }
+  return { cat: 'Otro', detail: l };
 }
+const mkLabel = (cat, detail) => { detail = String(detail || '').trim(); return !cat ? '' : cat === 'Otro' ? detail : detail ? `${cat} – ${detail}` : cat; };
+function docGroups(qid) {
+  const m = new Map();
+  for (const f of state.files.filter(f => f.question_id === qid).sort((x, y) => x.id - y.id)) {
+    const k = String(f.description || '').trim().toLowerCase();
+    if (!m.has(k)) m.set(k, { key: 'f' + f.id, label: String(f.description || '').trim(), files: [] });
+    m.get(k).files.push(f);
+  }
+  return [...m.values()];
+}
+const dgFile = f => `<div class="dg-file"><span>📎 ${fvLink(f)} <span class="muted">(${sizeTxt(Number(f.size))})</span>${docWarn(f) ? `<div class="doc-warn">${esc(docWarn(f))}</div>` : ''}${compNotes[f.id] ? `<div class="${compNotes[f.id].warn ? 'doc-warn' : 'doc-ok'}">${esc(compNotes[f.id].t)}</div>` : ''}</span><button type="button" class="pj-x" data-dfdel="${f.id}">Quitar</button></div>`;
+function dgHtml(qid, g) {
+  const { cat, detail } = g.pending ? g : parseLabel(g.label), ok = !!mkLabel(cat, detail);
+  return `<div class="dg" data-dg="${esc(g.key)}" data-qid="${esc(qid)}" data-label="${esc(g.label || '')}">
+  <div class="dg-head">
+    <select data-dgcat class="${cat ? '' : 'need'}" aria-label="Categoría del documento"><option value="">Elige la categoría…</option>${DOC_CATS.map(c => `<option ${c === cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+    <input type="text" data-dgdet maxlength="80" class="${cat === 'Otro' && !detail ? 'need' : ''}" value="${esc(detail)}" placeholder="${cat === 'Otro' ? 'Nombre del documento (obligatorio)' : 'Detalle (opcional). Ej: 2 habitaciones'}" aria-label="Detalle del documento">
+    <button type="button" class="pj-x" data-dgdel>Quitar documento</button>
+  </div>
+  <div class="dg-files">${(g.files || []).map(dgFile).join('')}</div>
+  <label class="pj-up dg-up ${ok ? '' : 'off'}">+ Agregar archivos<input type="file" multiple hidden accept="${DOC_ACCEPT}" data-dgfile ${ok ? '' : 'disabled'}></label>${(g.files || []).length > 1 ? `<span class="dg-n">${g.files.length} archivos · se envían todos juntos</span>` : ''}
+  ${ok ? '' : `<div class="pj-mh" style="margin-top:4px">${cat === 'Otro' ? 'Escribe el nombre del documento' : 'Elige la categoría'} para poder subir archivos.</div>`}
+</div>`;
+}
+const docsHtml = qid => docGroups(qid).map(g => dgHtml(qid, g)).join('') + (pendingDocs[qid] || []).map(g => dgHtml(qid, g)).join('')
+  + `<button type="button" class="pj-up" data-dgadd="${esc(qid)}">+ Agregar documento</button>`;
+function rerenderDocs(qid, focusSel) {
+  const el = document.getElementById('fl-' + qid); if (!el) return;
+  el.innerHTML = docsHtml(qid); if (focusSel) el.querySelector(focusSel)?.focus();
+}
+function dgInfo(dg) {
+  const qid = dg.dataset.qid, key = dg.dataset.dg;
+  const pend = (pendingDocs[qid] || []).find(p => p.key === key);
+  const files = pend ? [] : state.files.filter(f => f.question_id === qid && String(f.description || '').trim().toLowerCase() === dg.dataset.label.toLowerCase());
+  return { qid, key, pend, files, cat: dg.querySelector('[data-dgcat]').value, detail: dg.querySelector('[data-dgdet]').value };
+}
+async function dgEdit(dg) {
+  const x = dgInfo(dg), label = mkLabel(x.cat, x.detail);
+  if (x.pend) { x.pend.cat = x.cat; x.pend.detail = x.detail.trim(); x.pend.label = label; return rerenderDocs(x.qid, `[data-dg="${x.key}"] ${x.cat === 'Otro' && !label ? '[data-dgdet]' : '[data-dgcat]'}`); }
+  if (!label || label === dg.dataset.label) { dg.querySelector('[data-dgdet]').classList.toggle('need', x.cat === 'Otro' && !label); return; }
+  setSaved('Guardando…');
+  try {
+    for (const f of x.files) { await api('/file/' + f.id, { method: 'PUT', body: JSON.stringify({ description: label }) }); f.description = label; }
+    setSaved('✓ Guardado automáticamente');
+  } catch { setSaved('⚠ No se pudo guardar la categoría'); }
+  rerenderDocs(x.qid);
+}
+async function dgUpload(input) {
+  const dg = input.closest('.dg'), x = dgInfo(dg), label = mkLabel(x.cat, x.detail), files = [...input.files];
+  input.value = ''; if (!label || !files.length) return;
+  const list = dg.querySelector('.dg-files');
+  for (const file of files) {
+    const row = document.createElement('div'); row.className = 'dg-file'; row.textContent = 'Subiendo ' + file.name + '… 0%'; list.appendChild(row);
+    try {
+      const big = file.size > 55 * 1048576;
+      const r = await xhrUpload('/api/s/' + slug + '/upload/' + encodeURIComponent(x.qid), file, pct => { row.textContent = (big && pct >= 100) ? 'Comprimiendo ' + file.name + ' a 55 MB o menos… (puede tardar un poco)' : 'Subiendo ' + file.name + '… ' + pct + '%'; });
+      try { await api('/file/' + r.file.id, { method: 'PUT', body: JSON.stringify({ description: label }) }); r.file.description = label; }
+      catch { r.file.description = ''; }
+      state.files.push(r.file); updateProgress();
+      const cm = r.compression;
+      if (cm) compNotes[r.file.id] = { warn: !!(cm.skipped || cm.ok === false), t: cm.skipped ? (cm.skipped === 'tipo' ? 'Este tipo de archivo no se puede comprimir automáticamente.' : 'No se pudo comprimir este archivo; se guardó tal como lo subiste.') : `✓ Comprimido de ${sizeTxt(cm.from)} a ${sizeTxt(cm.to)}${cm.ok === false ? ' (no se logró bajar de 55 MB)' : ''}.` };
+      row.innerHTML = dgFile(r.file).replace(/^<div class="dg-file">|<\/div>$/g, '');
+    } catch (e) { row.textContent = '⚠ ' + file.name + ': ' + e.message; row.style.color = 'var(--err)'; }
+  }
+  if (x.pend) pendingDocs[x.qid] = pendingDocs[x.qid].filter(p => p !== x.pend);
+  setTimeout(() => rerenderDocs(x.qid), 1200);
+}
+document.addEventListener('change', e => {
+  const t = e.target, dg = t.closest && t.closest('.dg'); if (!dg) return;
+  if (t.matches('[data-dgfile]')) dgUpload(t); else if (t.matches('[data-dgcat],[data-dgdet]')) dgEdit(dg);
+});
+document.addEventListener('input', e => { const t = e.target; if (t.matches && t.matches('[data-dgdet]')) { const dg = t.closest('.dg'); t.classList.toggle('need', dg.querySelector('[data-dgcat]').value === 'Otro' && !t.value.trim()); } });
+document.addEventListener('click', async e => {
+  const b = e.target.closest && e.target.closest('[data-dgadd],[data-dgdel],[data-dfdel]'); if (!b) return;
+  if (b.dataset.dgadd) { const qid = b.dataset.dgadd, key = 'n' + Date.now(); (pendingDocs[qid] = pendingDocs[qid] || []).push({ key, pending: true, cat: '', detail: '', label: '' }); return rerenderDocs(qid, `[data-dg="${key}"] [data-dgcat]`); }
+  if (b.dataset.dfdel) { const qid = b.closest('.dg').dataset.qid; await delFile(b.dataset.dfdel); return rerenderDocs(qid); }
+  const x = dgInfo(b.closest('.dg'));
+  if (x.pend) { pendingDocs[x.qid] = pendingDocs[x.qid].filter(p => p !== x.pend); return rerenderDocs(x.qid); }
+  if (!confirm(x.files.length > 1 ? `¿Quitar este documento y sus ${x.files.length} archivos?` : '¿Quitar este documento y su archivo?')) return;
+  for (const f of x.files) await delFile(f.id);
+  rerenderDocs(x.qid);
+});
 const fileRow = f => `<div class="file-item"><span>📎 ${fvLink(f)} <span class="muted">(${(f.size/1024).toFixed(0)} KB)</span></span><button type="button" data-delfile="${f.id}">Quitar</button></div>`;
 
 function bind() {
@@ -619,11 +710,10 @@ async function uploadFiles(input) {
     try {
       const big = file.size > 55 * 1048576;
       const r = await xhrUpload('/api/s/' + slug + '/upload/' + encodeURIComponent(qid), file, pct => { row.textContent = (big && pct >= 100) ? 'Comprimiendo ' + file.name + ' a 55 MB o menos… (puede tardar un poco)' : 'Subiendo ' + file.name + '… ' + pct + '%'; });
-      state.files.push(r.file); row.outerHTML = (qid.includes('#') ? docRow : fileRow)(r.file); updateProgress();
+      state.files.push(r.file); row.outerHTML = fileRow(r.file); updateProgress();
       const cm = r.compression, host = document.querySelector(`[data-viewfile="${r.file.id}"]`)?.closest('.doc-row, .file-item');
       if (cm && host) { const n = document.createElement('div'); n.className = cm.skipped || cm.ok === false ? 'doc-warn' : 'doc-ok';
         n.textContent = cm.skipped ? (cm.skipped === 'tipo' ? 'Este tipo de archivo no se puede comprimir automáticamente.' : 'No se pudo comprimir este archivo; se guardó tal como lo subiste.') : `✓ Comprimido de ${sizeTxt(cm.from)} a ${sizeTxt(cm.to)}${cm.ok === false ? ' (no se logró bajar de 55 MB)' : ''}.`; host.appendChild(n); }
-      if (qid.includes('#')) document.querySelector(`[data-desc="${r.file.id}"]`)?.focus();
     } catch (e) { row.textContent = '⚠ ' + file.name + ': ' + e.message; row.style.color = 'var(--err)'; }
   }
   bind();
@@ -644,11 +734,11 @@ async function submitAll() {
     err.textContent = miss.length === 1 && miss[0].type === 'project' ? 'Escribe al menos el nombre del primer proyecto (lo marqué en rojo).' : miss.length === 1 ? 'Falta responder una pregunta obligatoria (*). La marqué en rojo.' : `Faltan ${miss.length} preguntas obligatorias (*). Las marqué en rojo.`;
     return document.querySelector(`[data-q="${miss[0].id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
-  const docsMiss = state.files.filter(f => String(f.question_id).includes('#') && !String(f.description || '').trim());
+  const docsMiss = [...document.querySelectorAll('.dg[data-label=""]')].filter(dg => dg.querySelector('.dg-file'));
   if (docsMiss.length) {
-    docsMiss.forEach(f => document.querySelector(`[data-desc="${f.id}"]`)?.classList.add('bad'));
-    err.textContent = docsMiss.length === 1 ? 'Falta describir un documento: escribe qué archivo es (lo marqué en rojo).' : `Faltan ${docsMiss.length} documentos por describir: escribe qué archivo es cada uno (los marqué en rojo).`;
-    return document.querySelector(`[data-desc="${docsMiss[0].id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    docsMiss.forEach(dg => dg.classList.add('bad'));
+    err.textContent = docsMiss.length === 1 ? 'Falta elegir la categoría de un documento (lo marqué en rojo).' : `Falta elegir la categoría de ${docsMiss.length} documentos (los marqué en rojo).`;
+    return docsMiss[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
   const btn = document.getElementById('next'); btn.disabled = true; err.textContent = '';
   await flushSave(state.step);
