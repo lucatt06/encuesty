@@ -390,7 +390,7 @@ function projectCard(id, p, i) {
     <textarea rows="3" data-p="${i}" data-f="notes" maxlength="3000" placeholder="Pon aquí cualquier información útil e interesante que quieras que maneje tu agente sobre este proyecto.">${esc(p.notes)}</textarea>
     <div class="pj-media">
       <div class="pj-mt">Documentos del proyecto</div>
-      <div class="pj-mh">Brochure, fotos, planos, lista de precios… Tu agente de IA podrá enviárselos a tus clientes. Crea un documento por cada cosa, elige su categoría y súbele todos los archivos que necesites (por ejemplo, un documento "Fotos" con 20 fotos).</div>
+      <div class="pj-mh">Brochure, fotos, planos, disponibilidad… Tu agente de IA podrá enviárselos a tus clientes. Crea un documento por cada cosa, elige su categoría y súbele todos los archivos que necesites (por ejemplo, un documento "Fotos / Renders" con 20 fotos).</div>
       <div class="doc-list" id="fl-${esc(id + '#' + p.id)}">${docsHtml(id + '#' + p.id)}</div>
       <div class="pj-mh" style="margin-top:6px">PDF, imágenes o videos. Lo que pese más de 55 MB se comprime solo al subirlo, para que se pueda enviar por WhatsApp (puede tardar un poco).</div>
     </div>
@@ -518,7 +518,7 @@ function openViewer(id, name) {
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-viewfile]'); if (b) openViewer(b.dataset.viewfile, b.dataset.fname); });
 /* ---------- documentos del proyecto: categoría + detalle, varios archivos por documento ---------- */
-const DOC_CATS = ['Brochure', 'Fotos', 'Renders', 'Videos', 'Planos', 'Lista de precios', 'Plan de pago', 'Disponibilidad', 'Otro'];
+const DOC_CATS = ['Brochure', 'Fotos / Renders', 'Videos', 'Planos', 'Disponibilidad', 'Otro'];
 const pendingDocs = {}; // documentos nuevos sin archivos todavía, por proyecto
 const compNotes = {};   // aviso de compresión por archivo
 function parseLabel(l) {
