@@ -58,6 +58,7 @@ module.exports = function (ctx) {
       );
       CREATE INDEX IF NOT EXISTS agent_calls_client_idx ON agent_calls (client_id, id DESC);
       ALTER TABLE agent_calls ADD COLUMN IF NOT EXISTS contact_name TEXT;
+      ALTER TABLE agent_calls ADD COLUMN IF NOT EXISTS raw TEXT;
       CREATE TABLE IF NOT EXISTS agent_sends (
         id SERIAL PRIMARY KEY,
         client_id INT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
@@ -720,8 +721,9 @@ module.exports = function (ctx) {
         const q = { ...(req.query || {}), ...(req.body && typeof req.body === 'object' ? req.body : {}) };
         const asked = [].concat(q.documentos ?? q.documento ?? q.documents ?? q.codigos ?? []).map(String).join(' ; ').slice(0, 300);
         const short = { mensaje: j.mensaje, enviados: j.enviados, fallidos: j.fallidos, no_encontrados: j.no_encontrados, ambiguos: j.ambiguos, ya_enviados_hace_poco: j.ya_enviados_hace_poco, canal: j.canal, disponibles: Array.isArray(j.disponibles) ? j.disponibles.length : undefined, pendientes: j.pendientes };
-        pool.query('INSERT INTO agent_calls (client_id, contact_id, asked, project, estado, ok, resp, ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-          [row.id, String(q.contactId || q.contact_id || '').slice(0, 64), asked, String(q.proyecto || '').slice(0, 120), j.estado || (j.ok ? 'ok' : 'error'), !!j.ok, JSON.stringify(short), Date.now() - t0])
+        const rawReq = JSON.stringify({ metodo: req.method, ...(Object.keys(req.query || {}).length ? { query: req.query } : {}), body: req.body && typeof req.body === 'object' ? req.body : (req.body ?? null) }, null, 2).slice(0, 4000);
+        pool.query('INSERT INTO agent_calls (client_id, contact_id, asked, project, estado, ok, resp, ms, raw) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+          [row.id, String(q.contactId || q.contact_id || '').slice(0, 64), asked, String(q.proyecto || '').slice(0, 120), j.estado || (j.ok ? 'ok' : 'error'), !!j.ok, JSON.stringify(short), Date.now() - t0, rawReq])
           .then(() => c && contactId0(q) ? contactNameOf(c, contactId0(q)).then((n) => n && pool.query('UPDATE agent_calls SET contact_name=$1 WHERE client_id=$2 AND contact_id=$3 AND contact_name IS NULL', [n, row.id, contactId0(q)])) : null)
           .then(() => pool.query('DELETE FROM agent_calls WHERE client_id=$1 AND id < COALESCE((SELECT min(id) FROM (SELECT id FROM agent_calls WHERE client_id=$1 ORDER BY id DESC LIMIT 200) z), 0)', [row.id]))
           .catch((e) => console.error('[agente] log', e.message));
@@ -773,7 +775,7 @@ module.exports = function (ctx) {
   async function agentInfo(req, id) {
     const key = await ensureAgentKey(id);
     const sends = (await pool.query('SELECT id, contact_id, contact_name, code, description, channel, status, error, created_at FROM agent_sends WHERE client_id=$1 ORDER BY id DESC LIMIT 30', [id])).rows;
-    const calls = (await pool.query('SELECT id, contact_id, contact_name, asked, project, estado, ok, resp, ms, created_at FROM agent_calls WHERE client_id=$1 ORDER BY id DESC LIMIT 50', [id])).rows;
+    const calls = (await pool.query('SELECT id, contact_id, contact_name, asked, project, estado, ok, resp, ms, raw, created_at FROM agent_calls WHERE client_id=$1 ORDER BY id DESC LIMIT 50', [id])).rows;
     // completa los nombres que faltan (consulta a GHL una vez por contacto y los guarda)
     const crow = (await pool.query('SELECT * FROM clients WHERE id=$1', [id])).rows[0], cc = crow && connOf(crow);
     if (cc) {
