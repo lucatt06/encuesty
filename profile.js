@@ -676,11 +676,12 @@ module.exports = function (ctx) {
     return (T(d.description).replace(/[\\/:*?"<>|\r\n]+/g, ' ').slice(0, 80).trim() || 'documento') + ext;
   };
   const mediaKind = (mime, name) => (/^image\//i.test(mime) || /\.(jpe?g|png|webp|gif)$/i.test(name)) ? 'image' : (/^video\//i.test(mime) || /\.(mp4|mov|3gp)$/i.test(name)) ? 'video' : 'document';
-  function buildBody(v, contactId, d, url, name) {
+  // Sin texto: el archivo va solo. Si GHL exige un texto (rechaza el mensaje vacío), se reintenta con la descripción.
+  function buildBody(v, contactId, d, url, name, caption) {
     const desc = T(d.description);
     const body = v.type === 'Email'
       ? { type: 'Email', contactId, subject: desc, html: `<p>Hola, te comparto el documento que pediste:</p><p><b>${esc(desc)}</b></p><p>Lo encontrarás adjunto en este correo.</p>` }
-      : { type: v.type, contactId, message: desc };
+      : { type: v.type, contactId, ...(caption ? { message: desc } : {}) };
     if (v.type === 'WhatsApp') body.whatsapp = { type: 'media', media: { type: mediaKind(d.mime, d.filename), url, name } };
     else body.attachments = [url];
     if (v.providerId) body.conversationProviderId = v.providerId;
@@ -695,7 +696,8 @@ module.exports = function (ctx) {
       for (let i = 0; i < ch.variants.length; i++) {
         const v = ch.variants[i];
         try {
-          await ghlReq(c, 'POST', '/conversations/messages', { body: buildBody(v, contactId, d, url, name) });
+          try { await ghlReq(c, 'POST', '/conversations/messages', { body: buildBody(v, contactId, d, url, name, false) }); }
+          catch (e0) { if (v.type === 'Email' || !/→ (400|422):.*\bmessage\b[^"]{0,40}(should not be empty|is required|required|must be|empty|missing)/i.test(e0.message)) throw e0; await ghlReq(c, 'POST', '/conversations/messages', { body: buildBody(v, contactId, d, url, name, true) }); }
           await pool.query("UPDATE agent_sends SET status='enviado', channel=$1 WHERE id=$2", [i === 0 ? ch.label : `${ch.label} [${v.type}]`, ins]);
           return { ok: true };
         } catch (e) { lastErr = e; if (!/PROVIDER_NOT_SUPPORTED/.test(e.message)) break; } // solo se prueba otra forma si GHL dice que ese proveedor no aplica
