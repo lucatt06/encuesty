@@ -59,6 +59,7 @@ module.exports = function (ctx) {
       CREATE INDEX IF NOT EXISTS agent_calls_client_idx ON agent_calls (client_id, id DESC);
       ALTER TABLE agent_calls ADD COLUMN IF NOT EXISTS contact_name TEXT;
       ALTER TABLE agent_calls ADD COLUMN IF NOT EXISTS raw TEXT;
+      ALTER TABLE agent_calls ADD COLUMN IF NOT EXISTS tag TEXT;
       CREATE TABLE IF NOT EXISTS agent_sends (
         id SERIAL PRIMARY KEY,
         client_id INT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
@@ -707,6 +708,7 @@ module.exports = function (ctx) {
     } catch (e) { await pool.query("UPDATE agent_sends SET status='error', error=$1 WHERE id=$2", [String(e.message).slice(0, 400), ins]); return { ok: false, error: e.message }; }
   }
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const FOLLOW_TAG = 'encuesty+seguimiento';
   async function agentSend(req, res) {
     const key = req.params.key;
     if (!/^[A-Za-z0-9_-]{20,64}$/.test(key)) return res.status(404).json({ ok: false, mensaje: 'No disponible' });
@@ -758,6 +760,15 @@ module.exports = function (ctx) {
     const results = [];
     const items = r.send.flatMap((g) => g.files.map((f) => ({ ...f, code: g.code, description: g.description, g })));
     const work = (async () => { for (let i = 0; i < items.length; i++) { const x = await sendOne(c, row.id, contactId, ch, items[i]); results.push({ d: items[i].g, ok: x.ok }); if (i < items.length - 1) await sleepMs(500); } })();
+    // al terminar, si salió al menos un archivo: etiqueta para que GHL lo meta en el workflow de seguimiento
+    work.then(async () => {
+      if (!results.some((x) => x.ok)) return;
+      let st = 'ok';
+      try { await ghlReq(c, 'POST', `/contacts/${encodeURIComponent(contactId)}/tags`, { body: { tags: [FOLLOW_TAG] } }); }
+      catch (e) { st = String(e.message).slice(0, 300); console.error('[agente] etiqueta', e.message); }
+      await sleepMs(1500); // el registro de la llamada se guarda en paralelo
+      await pool.query('UPDATE agent_calls SET tag=$1 WHERE id=(SELECT max(id) FROM agent_calls WHERE client_id=$2 AND contact_id=$3)', [st, row.id, contactId]).catch(() => {});
+    }).catch((e) => console.error('[agente] etiqueta', e.message));
     const finished = await Promise.race([work.then(() => true), sleepMs(7000).then(() => false)]);
     const okL = r.send.filter((g) => results.some((x) => x.d === g && x.ok)).map(label), badL = r.send.filter((g) => results.some((x) => x.d === g && !x.ok)).map(label);
     const pend = r.send.filter((g) => results.filter((x) => x.d === g).length < g.files.length).map(label);
@@ -775,7 +786,7 @@ module.exports = function (ctx) {
   async function agentInfo(req, id) {
     const key = await ensureAgentKey(id);
     const sends = (await pool.query('SELECT id, contact_id, contact_name, code, description, channel, status, error, created_at FROM agent_sends WHERE client_id=$1 ORDER BY id DESC LIMIT 30', [id])).rows;
-    const calls = (await pool.query('SELECT id, contact_id, contact_name, asked, project, estado, ok, resp, ms, raw, created_at FROM agent_calls WHERE client_id=$1 ORDER BY id DESC LIMIT 50', [id])).rows;
+    const calls = (await pool.query('SELECT id, contact_id, contact_name, asked, project, estado, ok, resp, ms, raw, tag, created_at FROM agent_calls WHERE client_id=$1 ORDER BY id DESC LIMIT 50', [id])).rows;
     // completa los nombres que faltan (consulta a GHL una vez por contacto y los guarda)
     const crow = (await pool.query('SELECT * FROM clients WHERE id=$1', [id])).rows[0], cc = crow && connOf(crow);
     if (cc) {
@@ -813,6 +824,7 @@ module.exports = function (ctx) {
     await probe('Conversaciones (ver por qué canal escribe el cliente)', () => ghlReq(c, 'GET', '/conversations/search', { query: { locationId: c.loc, limit: 1 } }));
     // sin enviar nada: contacto inexistente. Un error de validación (400/404/422) significa que el permiso existe; 401/403 que falta.
     await probe('Enviar mensajes y archivos', () => ghlReq(c, 'POST', '/conversations/messages', { body: { type: 'SMS', contactId: 'inexistente0000000000', message: 'prueba' } }), (st) => [400, 404, 422].includes(st));
+    await probe('Poner etiquetas a contactos (encuesty+seguimiento)', () => ghlReq(c, 'POST', '/contacts/inexistente0000000000/tags', { body: { tags: [FOLLOW_TAG] } }), (st) => [400, 404, 422].includes(st));
     res.json({ ok: checks.every((x) => x.ok), checks });
   });
 
