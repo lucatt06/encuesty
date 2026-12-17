@@ -35,6 +35,7 @@ module.exports = function (ctx) {
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS kb_error TEXT;
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS kb_docs BOOLEAN NOT NULL DEFAULT false;
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS agent_key TEXT;
+      ALTER TABLE clients ADD COLUMN IF NOT EXISTS camp_hidden TEXT;
       CREATE UNIQUE INDEX IF NOT EXISTS clients_agent_key_idx ON clients (agent_key) WHERE agent_key IS NOT NULL;
       CREATE TABLE IF NOT EXISTS client_members (
         id SERIAL PRIMARY KEY,
@@ -813,6 +814,97 @@ module.exports = function (ctx) {
     if (cl) markKbDirty(cl.client_id).catch(() => {});
     res.json({ ok: true });
   });
+
+  /* ---------- campañas: oportunidades con "source" leídas de GHL ---------- */
+  // Campaña = source de la oportunidad. Se toma el embudo de ventas principal; de los demás embudos solo
+  // entran oportunidades cuyo source ya es una campaña del principal (leads que se movieron de embudo).
+  const campCache = new Map(); const CAMP_TTL = 2 * 60 * 1000;
+  const normSrc = (x) => T(x).replace(/\s+/g, ' ').toLowerCase();
+  const hiddenOf = (row) => { try { const a = JSON.parse(row.camp_hidden || '[]'); return Array.isArray(a) ? a.map(normSrc) : []; } catch { return []; } };
+  async function fetchCampaigns(row) {
+    const c = connOf(row) || (row.ghl_token_enc && row.ghl_location_id ? { tok: dec(row.ghl_token_enc), loc: row.ghl_location_id } : null);
+    if (!c) return { connected: false, campaigns: [] };
+    const pj = await ghlReq(c, 'GET', '/opportunities/pipelines', { query: { locationId: c.loc } });
+    const pipes = Array.isArray(pj.pipelines) ? pj.pipelines : [];
+    const main = pipes.find((p) => /embudo de ventas/i.test(p.name || '')) || pipes.find((p) => /venta/i.test(p.name || '')) || pipes.find((p) => p.showInFunnel) || pipes[0];
+    const stageOf = new Map(); const pipeName = new Map();
+    for (const p of pipes) { pipeName.set(p.id, T(p.name)); for (const st of p.stages || []) stageOf.set(st.id, { name: T(st.name), pos: Number(st.position) || 0, pipe: p.id }); }
+    let users = new Map(), usersOk = true;
+    try { const u = await ghlReq(c, 'GET', '/users/', { query: { locationId: c.loc } }); for (const x of u.users || []) users.set(x.id, T(x.name) || [x.firstName, x.lastName].map(T).filter(Boolean).join(' ') || T(x.email)); }
+    catch { usersOk = false; }
+    const opps = []; let after = null, afterId = null;
+    for (let i = 0; i < 40; i++) { // hasta 4.000 oportunidades
+      const q = { locationId: c.loc, limit: 100, status: 'all', order: 'added_desc', ...(after ? { startAfter: after, startAfterId: afterId } : {}) };
+      const j = await ghlReq(c, 'GET', '/opportunities/search', { query: q });
+      const list = Array.isArray(j.opportunities) ? j.opportunities : [];
+      opps.push(...list);
+      const m = j.meta || {};
+      if (list.length < 100 || !m.startAfterId || m.startAfterId === afterId) break;
+      after = m.startAfter; afterId = m.startAfterId;
+    }
+    const hidden = new Set(hiddenOf(row));
+    const withSrc = opps.filter((o) => T(o.source));
+    const mainKeys = new Set(withSrc.filter((o) => !main || o.pipelineId === main.id).map((o) => normSrc(o.source)));
+    const byKey = new Map(); const allSources = new Map();
+    for (const o of withSrc) {
+      const k = normSrc(o.source);
+      if (!mainKeys.has(k)) continue;
+      allSources.set(k, allSources.get(k) || T(o.source));
+      if (hidden.has(k)) continue;
+      if (!byKey.has(k)) byKey.set(k, { key: k, names: new Map(), leads: [] });
+      const g = byKey.get(k); g.names.set(T(o.source), (g.names.get(T(o.source)) || 0) + 1);
+      const st = stageOf.get(o.pipelineStageId);
+      const other = main && o.pipelineId !== main.id;
+      const ct = o.contact || {};
+      g.leads.push({
+        id: o.id, contactId: o.contactId || ct.id || '', name: T(ct.name) || T(o.name) || 'Sin nombre',
+        assigned: o.assignedTo ? (users.get(o.assignedTo) || (usersOk ? 'Usuario eliminado' : '')) : '', assignedId: o.assignedTo || '',
+        createdAt: o.createdAt, stage: st ? st.name : '', stagePos: st && !other ? st.pos : 999, pipeline: other ? (pipeName.get(o.pipelineId) || 'Otro embudo') : '',
+        status: o.status || 'open',
+      });
+    }
+    const stagesMain = main ? (main.stages || []).slice().sort((a, b) => a.position - b.position).map((x) => T(x.name)) : [];
+    const campaigns = [...byKey.values()].map((g) => {
+      const name = [...g.names.entries()].sort((a, b) => b[1] - a[1])[0][0];
+      const counts = {}; for (const l of g.leads) { const k = l.pipeline ? l.pipeline : l.stage || 'Sin etapa'; counts[k] = (counts[k] || 0) + 1; }
+      g.leads.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      return { key: g.key, name, total: g.leads.length, last: g.leads[0] && g.leads[0].createdAt, counts, leads: g.leads };
+    }).sort((a, b) => String(b.last).localeCompare(String(a.last)));
+    return { connected: true, locationId: c.loc, mainPipeline: main ? T(main.name) : '', stages: stagesMain, usersOk, campaigns,
+      sources: [...allSources.entries()].map(([k, n]) => ({ key: k, name: n, hidden: hidden.has(k) })).sort((a, b) => a.name.localeCompare(b.name)), at: new Date().toISOString() };
+  }
+  async function campaignsFor(clientId, refresh) {
+    const hit = campCache.get(clientId);
+    if (hit && !refresh && Date.now() - hit.t < CAMP_TTL) return hit.d;
+    if (hit && refresh && Date.now() - hit.t < 10 * 1000) return hit.d; // evita pedir a GHL en ráfaga
+    const row = (await pool.query('SELECT * FROM clients WHERE id=$1', [clientId])).rows[0]; if (!row) return null;
+    let d;
+    try { d = await fetchCampaigns(row); }
+    catch (e) {
+      console.error('[campañas]', clientId, e.message);
+      const noScope = / → (401|403)/.test(e.message);
+      d = { connected: true, error: noScope ? 'La conexión con GHL no tiene permiso para leer las oportunidades. Hay que darle al token los permisos de oportunidades y usuarios.' : 'No se pudieron leer las campañas de GHL en este momento. Intenta de nuevo en un minuto.', campaigns: [] };
+      if (hit) return { ...hit.d, stale: true, error: d.error };
+      return d;
+    }
+    campCache.set(clientId, { t: Date.now(), d });
+    return d;
+  }
+  const campPublic = (d) => (d ? { ...d, sources: undefined } : d);
+  app.get('/api/perfil/campanas', perfilAuth, async (req, res) => {
+    try { res.json(campPublic(await campaignsFor(req.client.id, req.query.refresh === '1'))); }
+    catch (e) { console.error(e); res.status(500).json({ error: 'Error del servidor.' }); }
+  });
+  app.get('/api/admin/clients/:id/campanas', adminAuth, async (req, res) => {
+    try { const d = await campaignsFor(Number(req.params.id), req.query.refresh === '1'); if (!d) return res.status(404).json({ error: 'No existe' }); res.json(d); }
+    catch (e) { console.error(e); res.status(500).json({ error: 'Error del servidor.' }); }
+  });
+  app.put('/api/admin/clients/:id/campanas/ocultas', adminAuth, async (req, res) => {
+    const list = (Array.isArray(req.body.hidden) ? req.body.hidden : []).map((x) => String(x).slice(0, 200)).slice(0, 200);
+    await pool.query('UPDATE clients SET camp_hidden=$1 WHERE id=$2', [JSON.stringify(list), req.params.id]);
+    campCache.delete(Number(req.params.id)); res.json({ ok: true });
+  });
+
   // ¿el token de este cliente tiene los permisos necesarios? (no envía nada: solo devuelve acierto/fallo)
   app.post('/api/admin/clients/:id/ghl/permisos', adminAuth, async (req, res) => {
     const row = (await pool.query('SELECT * FROM clients WHERE id=$1', [req.params.id])).rows[0];
@@ -824,6 +916,8 @@ module.exports = function (ctx) {
     await probe('Conversaciones (ver por qué canal escribe el cliente)', () => ghlReq(c, 'GET', '/conversations/search', { query: { locationId: c.loc, limit: 1 } }));
     // sin enviar nada: contacto inexistente. Un error de validación (400/404/422) significa que el permiso existe; 401/403 que falta.
     await probe('Enviar mensajes y archivos', () => ghlReq(c, 'POST', '/conversations/messages', { body: { type: 'SMS', contactId: 'inexistente0000000000', message: 'prueba' } }), (st) => [400, 404, 422].includes(st));
+    await probe('Leer oportunidades y embudos (pestaña Campañas)', () => ghlReq(c, 'GET', '/opportunities/pipelines', { query: { locationId: c.loc } }));
+    await probe('Leer usuarios (a quién está asignado cada lead)', () => ghlReq(c, 'GET', '/users/', { query: { locationId: c.loc } }));
     await probe('Poner etiquetas a contactos (encuesty+seguimiento)', () => ghlReq(c, 'POST', '/contacts/inexistente0000000000/tags', { body: { tags: [FOLLOW_TAG] } }), (st) => [400, 404, 422].includes(st));
     res.json({ ok: checks.every((x) => x.ok), checks });
   });

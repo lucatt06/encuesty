@@ -60,6 +60,7 @@ label.s{font-size:12px;color:var(--muted);display:block;margin:6px 0 2px}
 <header><b>encuesty<i>.</i></b><div id="hdr"></div></header>
 <main id="app"></main>
 <script src="/static/render.js"></script>
+<script src="/static/campanas.js"></script>
 <script>
 const $ = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -205,6 +206,7 @@ async function viewClient(id) {
   const g = d.ghl; curLoc = g.locationId || "";
   $.innerHTML = `<p><a href="#/clientes" style="color:var(--brand)">← Clientes</a></p>
     <div class="spread"><div><h1>${esc(d.client.name)}</h1><p class="muted">${d.client.company ? esc(d.client.company) + ' · ' : ''}${esc(d.client.email)}</p></div><div class="row"><a class="btn sm" href="/api/admin/clients/${id}/ver-empresa" target="_blank" rel="noopener" title="Abre Mi empresa como la ve este cliente; lo que edites queda guardado en su perfil">Ver empresa</a>${ghlPill({ connected: g.connected, kb_error: g.error })}<button class="sm" onclick="renameClient(${id},'${esc(d.client.company || '').replace(/'/g, '')}')">Editar nombre y empresa</button><button class="danger sm" onclick="delClient(${id},'${esc(d.client.name).replace(/'/g, '')}')">Eliminar cliente</button></div></div>
+    <div class="card" id="campcard"></div>
     <div class="card"><h2>Personas con acceso a esta empresa (${1 + (d.members || []).length})</h2>
       <p class="muted" style="margin:0 0 8px">Todas entran con su propio correo, ven el mismo perfil (proyectos, preguntas y archivos) y pueden editarlo juntas.</p>
       <table><tr><th>Nombre</th><th>Correo</th><th></th></tr>
@@ -249,6 +251,24 @@ async function viewClient(id) {
       ${d.agent.sends.length ? '<div style="overflow:auto"><table><tr><th>Fecha</th><th>Cliente (contacto)</th><th>Documento</th><th>Canal</th><th>Estado</th></tr>' + d.agent.sends.map(x => `<tr><td>${esc(fmt(x.created_at))}</td><td>${who(x)}</td><td>${esc(x.code)} · ${esc(x.description)}</td><td>${esc(x.channel)}</td><td><span class="pill ${x.status === 'enviado' ? 'ok' : x.status === 'error' ? 'warn' : 'off'}">${esc(x.status)}</span>${x.error ? `<div class="err" style="font-size:12px">${esc(x.error)}</div>` : ''}</td></tr>`).join('') + '</table></div>' : '<p class="muted">Aún no se ha enviado ningún documento.</p>'}</div>
     <div class="card"><h2>Proyectos (${d.projects.length})</h2>${d.projects.length ? d.projects.map(p => `<div style="margin:10px 0 14px"><div class="muted" style="font-size:12px">Origen: ${esc(p.origin)}</div><div style="white-space:pre-wrap">${esc(p.text)}</div></div>`).join('') : '<p class="muted">Sin proyectos todavía.</p>'}</div>
     <div class="card"><h2>Preguntas y respuestas (${d.faqs.length})</h2>${d.faqs.length ? d.faqs.map(f => `<div class="ans"><div class="l">${esc(f.question)} <span class="pill ${f.state === 'synced' ? 'ok' : f.state === 'local' ? 'off' : 'warn'}">${{ synced: 'En GHL', pending: 'Pendiente', error: 'Error', local: 'Solo en Encuesty' }[f.state] || esc(f.state)}</span></div><div class="a">${esc(f.answer)}</div>${f.error ? `<div class="err">${esc(f.error)}</div>` : ''}</div>`).join('') : '<p class="muted">Sin preguntas todavía.</p>'}</div>`;
+  loadAdminCamp(id);
+}
+async function loadAdminCamp(id, refresh) {
+  const el = document.getElementById('campcard'); if (!el) return;
+  const opts = { admin: true, onRefresh: () => loadAdminCamp(id, true) };
+  const box = () => { let b = el.querySelector('#campview'); if (!b) { el.innerHTML = '<div id="campview"></div><div id="camphide"></div>'; b = el.querySelector('#campview'); } return b; };
+  if (!refresh) renderCampanas(box(), null, opts);
+  else { const b = el.querySelector('[data-cp-refresh]'); if (b) { b.disabled = true; b.textContent = 'Actualizando…'; } }
+  let d; try { d = await api('/clients/' + id + '/campanas' + (refresh ? '?refresh=1' : '')); } catch (e) { d = { connected: true, error: e.message, campaigns: [] }; }
+  if (!document.getElementById('campcard')) return;
+  renderCampanas(box(), d, opts);
+  const h = el.querySelector('#camphide');
+  h.innerHTML = d.sources && d.sources.length ? `<details style="margin-top:12px"><summary class="muted" style="cursor:pointer;font-size:14px">Ocultar sources que no son campañas (${d.sources.filter(x => x.hidden).length} ocultos)</summary>
+    <p class="muted" style="font-size:13px;margin:6px 0">Cada source del embudo de ventas se muestra como una campaña. Desmarca los que no lo sean (por ejemplo, oportunidades creadas a mano). El cliente tampoco los verá.</p>
+    ${d.sources.map(x => `<label style="display:flex;gap:8px;align-items:center;font-size:14px;margin:4px 0"><input type="checkbox" data-src="${esc(x.name)}" ${x.hidden ? '' : 'checked'}> ${esc(x.name)}</label>`).join('')}
+    <button class="sm" style="margin-top:6px" id="camphidesave">Guardar</button></details>` : '';
+  const sv = h.querySelector('#camphidesave');
+  if (sv) sv.onclick = async () => { sv.disabled = true; const hidden = [...h.querySelectorAll('[data-src]')].filter(c => !c.checked).map(c => c.dataset.src); await api('/clients/' + id + '/campanas/ocultas', { method: 'PUT', body: JSON.stringify({ hidden }) }); loadAdminCamp(id); };
 }
 async function saveGhl(id, kbId) {
   const btn = document.getElementById('gsave'), msg = document.getElementById('gmsg'), sel = document.getElementById('kbsel');

@@ -54,11 +54,12 @@ iframe{width:100%;border:0;display:block;min-height:260px}
 <body>
 <header><div class="brand">encuesty<b>.</b></div><div id="hdr"></div></header>
 <main id="app"><p class="muted">Cargando…</p></main>
+<script src="/static/campanas.js"></script>
 <script>
 const $ = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fmt = d => d ? new Date(d).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' }) : '';
-let me = null, tab = 'proyectos', editing = null, adding = false, pollTimer = null;
+let me = null, tab = 'campanas', editing = null, adding = false, pollTimer = null;
 try { tab = sessionStorage.getItem('perfil-tab') || tab; } catch {}
 async function api(path, opts = {}) {
   const r = await fetch('/api/perfil' + path, { credentials: 'same-origin', headers: opts.body ? { 'Content-Type': 'application/json' } : {}, ...opts });
@@ -105,12 +106,24 @@ function banner() {
 function render() {
   $.innerHTML = `${me.admin ? '<div class="banner warn">👁️ <span>Estás viendo esta empresa como administrador. Lo que cambies aquí se guarda en el perfil del cliente.</span></div>' : ''}<h1>Hola, ${esc(me.name)}</h1><div class="muted">${me.company ? esc(me.company) + ' · ' : ''}${esc(me.email)}</div>${banner()}
     <div class="tabs">
-      ${[['proyectos', 'Proyectos'], ['faqs', 'Preguntas y respuestas'], ['cuestionarios', 'Mis cuestionarios']].map(([k, l]) => `<button class="tab ${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}
+      ${[['campanas', 'Campañas'], ['proyectos', 'Proyectos'], ['faqs', 'Preguntas y respuestas'], ['cuestionarios', 'Mis cuestionarios']].map(([k, l]) => `<button class="tab ${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}
     </div><div class="card" id="panel"></div>`;
   document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; try { sessionStorage.setItem('perfil-tab', tab); } catch {} editing = null; adding = false; render(); });
-  ({ proyectos: panelProyectos, faqs: panelFaqs, cuestionarios: panelCuestionarios })[tab]();
+  (({ campanas: panelCampanas, proyectos: panelProyectos, faqs: panelFaqs, cuestionarios: panelCuestionarios })[tab] || panelCampanas)();
 }
 
+/* ---------- campañas ---------- */
+let campData = null;
+async function panelCampanas(refresh) {
+  const el = document.getElementById('panel'); if (!el) return;
+  const opts = { onRefresh: () => panelCampanas(true) };
+  if (campData && !refresh) return renderCampanas(el, campData, opts);
+  renderCampanas(el, campData, opts); // sin datos: "Cargando…"; al actualizar: lo anterior mientras llega lo nuevo
+  const btn = el.querySelector('[data-cp-refresh]'); if (btn) { btn.disabled = true; btn.textContent = 'Actualizando…'; }
+  try { campData = await api('/campanas' + (refresh ? '?refresh=1' : '')); }
+  catch (e) { campData = { connected: true, error: e.message || 'No se pudieron cargar las campañas.', campaigns: [] }; }
+  if (tab === 'campanas' && document.getElementById('panel') === el) renderCampanas(el, campData, opts);
+}
 /* ---------- proyectos (editor incrustado) ---------- */
 function panelProyectos() {
   document.getElementById('panel').innerHTML = `<h2>Mis proyectos</h2>
