@@ -493,7 +493,7 @@ module.exports = function (ctx) {
       (SELECT count(*)::int FROM client_faqs f WHERE f.client_id=c.id AND f.sync_state<>'delete') AS faqs
       FROM clients c ORDER BY c.created_at DESC`);
     for (const r of rows) r.projects = (await clientProjects(r.id)).filter((x) => !isBlank(x.project)).length;
-    res.json({ clients: rows });
+    res.json({ clients: rows, baseUrl: baseUrl(req) });
   });
   async function clientDetail(req, id) {
     const c = (await pool.query('SELECT * FROM clients WHERE id=$1', [id])).rows[0]; if (!c) return null;

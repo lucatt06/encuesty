@@ -196,8 +196,9 @@ function ghlPill(c) {
   return '<span class="pill ok">Conectado</span>';
 }
 async function viewClients() {
-  const { clients } = await api('/clients'); hdr();
-  $.innerHTML = `<h1>Clientes</h1><p class="muted">Cada cliente tiene su perfil, sus proyectos y sus preguntas y respuestas. Aquí conectas la subcuenta de GHL de cada uno para alimentar a su agente de IA.</p>
+  const { clients, baseUrl } = await api('/clients'); hdr();
+  $.innerHTML = `<div class="spread"><div style="flex:1 1 420px;min-width:0"><h1>Clientes</h1><p class="muted">Cada cliente tiene su perfil, sus proyectos y sus preguntas y respuestas. Aquí conectas la subcuenta de GHL de cada uno para alimentar a su agente de IA.</p></div>
+    <div class="row" style="flex:0 0 auto"><button onclick="copy('${esc(baseUrl || location.origin)}/mi-empresa',this)" title="Para tus clientes existentes: entran con su correo, su nombre y su empresa y llenan sus proyectos y preguntas frecuentes">Compartir enlace de Mi empresa</button></div></div>
     <div class="card" style="overflow:auto"><table><tr><th>Cliente</th><th>Correo</th><th>Cuestionarios</th><th>Proyectos</th><th>Preguntas</th><th>GHL</th><th>Última sincronización</th><th></th></tr>
     ${clients.map(c => `<tr><td>${esc(c.name)}${c.company ? `<br><span class="muted">${esc(c.company)}</span>` : ''}</td><td>${esc(c.email)}</td><td>${c.surveys}</td><td>${c.projects}</td><td>${c.faqs}</td><td>${ghlPill(c)}</td><td>${c.connected ? fmt(c.kb_synced_at) : '—'}</td><td><a class="btn sm" href="#/cliente/${c.id}">Abrir</a></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Todavía no hay clientes.</td></tr>'}</table></div>`;
 }
