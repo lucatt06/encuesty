@@ -33,7 +33,7 @@
 .cp-more{margin-top:8px}
 @media(max-width:620px){.cp-table thead{display:none}.cp-table,.cp-table tbody,.cp-table tr,.cp-table td{display:block;width:100%}
  .cp-table tr{border-bottom:1px solid #f0eee8;padding:8px 0}.cp-table td{border:0;padding:2px 0}.cp-table td[data-l]::before{content:attr(data-l) ': ';color:var(--muted,#6a7287);font-size:12px}}`;
-  function stCls(l) { return l.status === 'won' ? 'won' : (l.status === 'lost' || l.status === 'abandoned') ? 'lost' : l.pipeline ? 'other' : ''; }
+  function stCls(l) { return l.cold ? 'other' : l.status === 'won' ? 'won' : (l.status === 'lost' || l.status === 'abandoned') ? 'lost' : l.pipeline ? 'other' : ''; }
   function stTxt(l) {
     const extra = l.status === 'won' ? ' · Ganada' : l.status === 'lost' ? ' · Perdida' : l.status === 'abandoned' ? ' · Abandonada' : '';
     return (l.pipeline ? l.pipeline + (l.stage ? ' · ' + l.stage : '') : (l.stage || 'Sin etapa')) + extra;
@@ -44,7 +44,7 @@
   window.renderCampanas = function (el, d, opts = {}) {
     if (!document.getElementById('cp-css')) { const s = document.createElement('style'); s.id = 'cp-css'; s.textContent = css; document.head.appendChild(s); }
     const v = views.get(el) || { open: null, stage: {}, q: {}, show: {} }; views.set(el, v);
-    const top = `<div class="cp-top"><div><h2 style="margin:0">Campañas</h2><div class="cp-upd">Clientes que han llegado por cada campaña y la etapa del embudo en que están ahora.${d && d.at ? ' Actualizado ' + esc(time(d.at)) + '.' : ''}</div></div><button class="sm" data-cp-refresh>Actualizar</button></div>`;
+    const top = `<div class="cp-top"><div><h2 style="margin:0">Campañas</h2><div class="cp-upd">Cada cliente queda registrado para siempre en la campaña por la que llegó; solo cambia su etapa en el Embudo de Ventas («No potencial» = ya no está en el embudo).${d && d.at ? ' Actualizado ' + esc(time(d.at)) + '.' : ''}</div></div><button class="sm" data-cp-refresh>Actualizar</button></div>`;
     if (!d) { el.innerHTML = top + '<div class="cp-empty">Cargando campañas…</div>'; return bind(); }
     if (d.connected === false) { el.innerHTML = top + '<div class="cp-empty">Tu cuenta todavía no está conectada con GHL. Cuando lo esté, aquí verás tus campañas.</div>'; return bind(); }
     const warn = d.error ? `<div class="banner warn" style="margin:8px 0">⚠️ <span>${esc(d.error)}</span></div>` : '';

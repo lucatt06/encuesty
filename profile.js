@@ -36,6 +36,28 @@ module.exports = function (ctx) {
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS kb_docs BOOLEAN NOT NULL DEFAULT false;
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS agent_key TEXT;
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS camp_hidden TEXT;
+      ALTER TABLE clients ADD COLUMN IF NOT EXISTS camp_synced_at TIMESTAMPTZ;
+      ALTER TABLE clients ADD COLUMN IF NOT EXISTS camp_error TEXT;
+      ALTER TABLE clients ADD COLUMN IF NOT EXISTS camp_meta TEXT;
+      CREATE TABLE IF NOT EXISTS camp_leads (
+        id SERIAL PRIMARY KEY,
+        client_id INT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+        campaign_key TEXT NOT NULL,
+        campaign_name TEXT NOT NULL,
+        contact_id TEXT NOT NULL,
+        opp_id TEXT NOT NULL DEFAULT '',
+        name TEXT NOT NULL DEFAULT '',
+        assigned_id TEXT NOT NULL DEFAULT '',
+        assigned_name TEXT NOT NULL DEFAULT '',
+        arrived_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        registered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        stage TEXT NOT NULL DEFAULT '',
+        stage_pos INT NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'open',
+        potential BOOLEAN NOT NULL DEFAULT true,
+        checked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        UNIQUE (client_id, campaign_key, contact_id)
+      );
       CREATE UNIQUE INDEX IF NOT EXISTS clients_agent_key_idx ON clients (agent_key) WHERE agent_key IS NOT NULL;
       CREATE TABLE IF NOT EXISTS client_members (
         id SERIAL PRIMARY KEY,
@@ -89,6 +111,7 @@ module.exports = function (ctx) {
     `);
     profileSurveyId = await ensureProfileSurvey();
     if (process.env.GHL_SYNC !== 'off') setInterval(workerTick, WORKER_MS).unref();
+    if (process.env.CAMP_SYNC !== 'off') setInterval(() => campTick().catch((e) => console.error('[campañas] tick', e.message)), CAMP_MS).unref();
   }
   async function ensureProfileSurvey() {
     const { rows } = await pool.query('SELECT id FROM surveys WHERE slug=$1', [PROFILE_SLUG]);
@@ -815,80 +838,118 @@ module.exports = function (ctx) {
     res.json({ ok: true });
   });
 
-  /* ---------- campañas: oportunidades con "source" leídas de GHL ---------- */
-  // Campaña = source de la oportunidad. Se toma el embudo de ventas principal; de los demás embudos solo
-  // entran oportunidades cuyo source ya es una campaña del principal (leads que se movieron de embudo).
-  const campCache = new Map(); const CAMP_TTL = 2 * 60 * 1000;
+  /* ---------- campañas: registro permanente de leads por campaña ---------- */
+  // Campaña = "Opportunity Source" de una oportunidad del Embudo de Ventas. Cuando Encuesty ve por primera vez un
+  // contacto con un source, lo registra en camp_leads y ese registro NO se borra nunca: si después cambia de embudo
+  // o le cambian el source (llegó por otra campaña), sigue en la primera y además entra en la nueva.
+  // En cada sincronización solo se actualiza la etapa: si el contacto ya no está en el Embudo de Ventas → "No potencial".
   const normSrc = (x) => T(x).replace(/\s+/g, ' ').toLowerCase();
   const hiddenOf = (row) => { try { const a = JSON.parse(row.camp_hidden || '[]'); return Array.isArray(a) ? a.map(normSrc) : []; } catch { return []; } };
-  async function fetchCampaigns(row) {
-    const c = connOf(row) || (row.ghl_token_enc && row.ghl_location_id ? { tok: dec(row.ghl_token_enc), loc: row.ghl_location_id } : null);
-    if (!c) return { connected: false, campaigns: [] };
+  const campConn = (row) => connOf(row) || (row.ghl_token_enc && row.ghl_location_id ? { tok: dec(row.ghl_token_enc), loc: row.ghl_location_id } : null);
+  const COLD = 'No potencial';
+  const CAMP_MS = Number(process.env.CAMP_SYNC_MS) || 5 * 60 * 1000;
+  const campRunning = new Map();
+  async function syncCampaigns(row) {
+    const c = campConn(row); if (!c) return;
     const pj = await ghlReq(c, 'GET', '/opportunities/pipelines', { query: { locationId: c.loc } });
     const pipes = Array.isArray(pj.pipelines) ? pj.pipelines : [];
-    const main = pipes.find((p) => /embudo de ventas/i.test(p.name || '')) || pipes.find((p) => /venta/i.test(p.name || '')) || pipes.find((p) => p.showInFunnel) || pipes[0];
-    const stageOf = new Map(); const pipeName = new Map();
-    for (const p of pipes) { pipeName.set(p.id, T(p.name)); for (const st of p.stages || []) stageOf.set(st.id, { name: T(st.name), pos: Number(st.position) || 0, pipe: p.id }); }
-    let users = new Map(), usersOk = true;
+    const main = pipes.find((p) => /embudo de ventas/i.test(p.name || '')) || pipes.find((p) => /venta/i.test(p.name || ''));
+    if (!main) throw new Error('NO_MAIN: no hay un embudo llamado "Embudo de Ventas" (embudos: ' + pipes.map((p) => T(p.name)).join(', ') + ')');
+    const stages = (main.stages || []).slice().sort((a, b) => (a.position || 0) - (b.position || 0));
+    const stageOf = new Map(stages.map((st, i) => [st.id, { name: T(st.name), pos: i }]));
+    const users = new Map(); let usersOk = true;
     try { const u = await ghlReq(c, 'GET', '/users/', { query: { locationId: c.loc } }); for (const x of u.users || []) users.set(x.id, T(x.name) || [x.firstName, x.lastName].map(T).filter(Boolean).join(' ') || T(x.email)); }
     catch { usersOk = false; }
     const opps = []; let after = null, afterId = null;
-    for (let i = 0; i < 40; i++) { // hasta 4.000 oportunidades
-      const q = { locationId: c.loc, limit: 100, status: 'all', order: 'added_desc', ...(after ? { startAfter: after, startAfterId: afterId } : {}) };
+    for (let i = 0; i < 50; i++) { // hasta 5.000 oportunidades en el embudo
+      const q = { location_id: c.loc, pipeline_id: main.id, limit: 100, status: 'all', ...(after ? { startAfter: after, startAfterId: afterId } : {}) };
       const j = await ghlReq(c, 'GET', '/opportunities/search', { query: q });
       const list = Array.isArray(j.opportunities) ? j.opportunities : [];
-      opps.push(...list);
+      opps.push(...list.filter((o) => !o.pipelineId || o.pipelineId === main.id));
       const m = j.meta || {};
       if (list.length < 100 || !m.startAfterId || m.startAfterId === afterId) break;
       after = m.startAfter; afterId = m.startAfterId;
     }
-    const hidden = new Set(hiddenOf(row));
-    const withSrc = opps.filter((o) => T(o.source));
-    const mainKeys = new Set(withSrc.filter((o) => !main || o.pipelineId === main.id).map((o) => normSrc(o.source)));
-    const byKey = new Map(); const allSources = new Map();
-    for (const o of withSrc) {
-      const k = normSrc(o.source);
-      if (!mainKeys.has(k)) continue;
-      allSources.set(k, allSources.get(k) || T(o.source));
-      if (hidden.has(k)) continue;
-      if (!byKey.has(k)) byKey.set(k, { key: k, names: new Map(), leads: [] });
-      const g = byKey.get(k); g.names.set(T(o.source), (g.names.get(T(o.source)) || 0) + 1);
-      const st = stageOf.get(o.pipelineStageId);
-      const other = main && o.pipelineId !== main.id;
-      const ct = o.contact || {};
-      g.leads.push({
-        id: o.id, contactId: o.contactId || ct.id || '', name: T(ct.name) || T(o.name) || 'Sin nombre',
-        assigned: o.assignedTo ? (users.get(o.assignedTo) || (usersOk ? 'Usuario eliminado' : '')) : '', assignedId: o.assignedTo || '',
-        createdAt: o.createdAt, stage: st ? st.name : '', stagePos: st && !other ? st.pos : 999, pipeline: other ? (pipeName.get(o.pipelineId) || 'Otro embudo') : '',
-        status: o.status || 'open',
-      });
+    const cid = (o) => T(o.contactId || (o.contact && o.contact.id));
+    const ts = (v) => { const d = v ? new Date(v) : null; return d && !isNaN(d) ? d.toISOString() : new Date().toISOString(); };
+    const regs = (await pool.query('SELECT * FROM camp_leads WHERE client_id=$1', [row.id])).rows;
+    const have = new Set(regs.map((r) => r.campaign_key + '|' + r.contact_id));
+    const oppSeen = new Set(regs.map((r) => r.opp_id).filter(Boolean));
+    // 1) registrar lo nuevo (contacto + campaña que no estaba)
+    for (const o of opps.slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) {
+      const src = T(o.source).replace(/\s+/g, ' '), k = normSrc(src), ct = cid(o);
+      if (!src || !ct || have.has(k + '|' + ct)) continue;
+      // si esta oportunidad ya estaba registrada con otra campaña, le cambiaron el source: llegó ahora por esta
+      const arrived = oppSeen.has(o.id) ? ts(o.updatedAt) : ts(o.createdAt);
+      const assigned = o.assignedTo ? (users.get(o.assignedTo) || '') : '';
+      await pool.query(`INSERT INTO camp_leads (client_id,campaign_key,campaign_name,contact_id,opp_id,name,assigned_id,assigned_name,arrived_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (client_id,campaign_key,contact_id) DO NOTHING`,
+        [row.id, k, src, ct, o.id || '', T(o.contact && o.contact.name) || T(o.name) || 'Sin nombre', o.assignedTo || '', assigned, arrived]);
+      have.add(k + '|' + ct); if (o.id) oppSeen.add(o.id);
     }
-    const stagesMain = main ? (main.stages || []).slice().sort((a, b) => a.position - b.position).map((x) => T(x.name)) : [];
-    const campaigns = [...byKey.values()].map((g) => {
-      const name = [...g.names.entries()].sort((a, b) => b[1] - a[1])[0][0];
-      const counts = {}; for (const l of g.leads) { const k = l.pipeline ? l.pipeline : l.stage || 'Sin etapa'; counts[k] = (counts[k] || 0) + 1; }
-      g.leads.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-      return { key: g.key, name, total: g.leads.length, last: g.leads[0] && g.leads[0].createdAt, counts, leads: g.leads };
-    }).sort((a, b) => String(b.last).localeCompare(String(a.last)));
-    return { connected: true, locationId: c.loc, mainPipeline: main ? T(main.name) : '', stages: stagesMain, usersOk, campaigns,
-      sources: [...allSources.entries()].map(([k, n]) => ({ key: k, name: n, hidden: hidden.has(k) })).sort((a, b) => a.name.localeCompare(b.name)), at: new Date().toISOString() };
+    // 2) actualizar solo la etapa de todos los registrados
+    const byContact = new Map();
+    for (const o of opps) { const ct = cid(o); if (!ct) continue; (byContact.get(ct) || byContact.set(ct, []).get(ct)).push(o); }
+    const all = (await pool.query('SELECT * FROM camp_leads WHERE client_id=$1', [row.id])).rows;
+    for (const r of all) {
+      const list = byContact.get(r.contact_id) || [];
+      const o = list.find((x) => x.id === r.opp_id) || list.slice().sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)))[0];
+      let stage = COLD, pos = 999, status = 'cold', potential = false;
+      if (o) { const st = stageOf.get(o.pipelineStageId); stage = st ? st.name : 'Sin etapa'; pos = st ? st.pos : 900; status = o.status || 'open'; potential = true; }
+      // el asesor solo se completa si estaba vacío (los datos del registro no cambian)
+      const fillAssigned = !r.assigned_name && o && o.assignedTo && users.get(o.assignedTo) ? users.get(o.assignedTo) : null;
+      if (stage !== r.stage || pos !== r.stage_pos || status !== r.status || potential !== r.potential || fillAssigned) {
+        await pool.query('UPDATE camp_leads SET stage=$1, stage_pos=$2, status=$3, potential=$4, checked_at=now(), assigned_name=COALESCE($5,assigned_name), assigned_id=CASE WHEN $5::text IS NULL THEN assigned_id ELSE $6 END WHERE id=$7',
+          [stage, pos, status, potential, fillAssigned, o ? o.assignedTo || '' : '', r.id]);
+      }
+    }
+    const meta = { mainPipeline: T(main.name), stages: stages.map((x) => T(x.name)), usersOk, locationId: c.loc };
+    await pool.query('UPDATE clients SET camp_synced_at=now(), camp_error=NULL, camp_meta=$1 WHERE id=$2', [JSON.stringify(meta), row.id]);
+  }
+  function syncCampaignsSafe(row) {
+    if (campRunning.has(row.id)) return campRunning.get(row.id);
+    const p = syncCampaigns(row).catch(async (e) => {
+      console.error('[campañas]', row.id, e.message);
+      const msg = / → (401|403)/.test(e.message) ? 'La conexión con GHL no tiene permiso para leer las oportunidades. Hay que darle al token los permisos de oportunidades y usuarios.'
+        : /^NO_MAIN/.test(e.message) ? 'No encontré el "Embudo de Ventas" en GHL. Las campañas se toman de ese embudo.'
+        : 'No se pudo consultar GHL en este momento. Se muestran los datos guardados; intenta de nuevo en un minuto.';
+      await pool.query('UPDATE clients SET camp_error=$1 WHERE id=$2', [msg, row.id]).catch(() => {});
+    }).finally(() => campRunning.delete(row.id));
+    campRunning.set(row.id, p); return p;
+  }
+  async function campTick() { // cada 5 min: registra leads nuevos aunque nadie abra la pestaña
+    const { rows } = await pool.query('SELECT * FROM clients WHERE camp_synced_at IS NULL OR camp_synced_at < now() - make_interval(secs => $1)', [CAMP_MS * 0.8 / 1000]);
+    for (const row of rows) if (campConn(row)) await syncCampaignsSafe(row);
   }
   async function campaignsFor(clientId, refresh) {
-    const hit = campCache.get(clientId);
-    if (hit && !refresh && Date.now() - hit.t < CAMP_TTL) return hit.d;
-    if (hit && refresh && Date.now() - hit.t < 10 * 1000) return hit.d; // evita pedir a GHL en ráfaga
-    const row = (await pool.query('SELECT * FROM clients WHERE id=$1', [clientId])).rows[0]; if (!row) return null;
-    let d;
-    try { d = await fetchCampaigns(row); }
-    catch (e) {
-      console.error('[campañas]', clientId, e.message);
-      const noScope = / → (401|403)/.test(e.message);
-      d = { connected: true, error: noScope ? 'La conexión con GHL no tiene permiso para leer las oportunidades. Hay que darle al token los permisos de oportunidades y usuarios.' : 'No se pudieron leer las campañas de GHL en este momento. Intenta de nuevo en un minuto.', campaigns: [] };
-      if (hit) return { ...hit.d, stale: true, error: d.error };
-      return d;
+    let row = (await pool.query('SELECT * FROM clients WHERE id=$1', [clientId])).rows[0]; if (!row) return null;
+    if (!campConn(row)) return { connected: false, campaigns: [] };
+    const age = row.camp_synced_at ? Date.now() - new Date(row.camp_synced_at).getTime() : Infinity;
+    if ((refresh && age > 10 * 1000) || age > 2 * 60 * 1000) {
+      await syncCampaignsSafe(row);
+      row = (await pool.query('SELECT * FROM clients WHERE id=$1', [clientId])).rows[0];
     }
-    campCache.set(clientId, { t: Date.now(), d });
-    return d;
+    let meta = {}; try { meta = JSON.parse(row.camp_meta || '{}') || {}; } catch {}
+    const hidden = new Set(hiddenOf(row));
+    const regs = (await pool.query('SELECT * FROM camp_leads WHERE client_id=$1 ORDER BY arrived_at DESC, id DESC', [clientId])).rows;
+    const byKey = new Map(), allSources = new Map();
+    for (const r of regs) {
+      if (!allSources.has(r.campaign_key)) allSources.set(r.campaign_key, r.campaign_name);
+      if (hidden.has(r.campaign_key)) continue;
+      if (!byKey.has(r.campaign_key)) byKey.set(r.campaign_key, { key: r.campaign_key, names: new Map(), leads: [] });
+      const g = byKey.get(r.campaign_key); g.names.set(r.campaign_name, (g.names.get(r.campaign_name) || 0) + 1);
+      g.leads.push({ id: r.opp_id, contactId: r.contact_id, name: r.name, assigned: r.assigned_name, createdAt: r.arrived_at,
+        stage: r.stage || 'Sin etapa', stagePos: r.stage_pos, pipeline: '', status: r.status, cold: !r.potential });
+    }
+    const campaigns = [...byKey.values()].map((g) => {
+      const name = [...g.names.entries()].sort((a, b) => b[1] - a[1])[0][0];
+      const counts = {}; for (const l of g.leads) counts[l.stage] = (counts[l.stage] || 0) + 1;
+      return { key: g.key, name, total: g.leads.length, last: g.leads[0] && g.leads[0].createdAt, counts, leads: g.leads };
+    }).sort((a, b) => String(new Date(b.last).toISOString()).localeCompare(new Date(a.last).toISOString()));
+    return { connected: true, locationId: meta.locationId || (campConn(row) || {}).loc, mainPipeline: meta.mainPipeline || '', stages: [...(meta.stages || []), COLD],
+      usersOk: meta.usersOk !== false, campaigns, error: row.camp_error || undefined, stale: !!row.camp_error,
+      sources: [...allSources.entries()].map(([k, n]) => ({ key: k, name: n, hidden: hidden.has(k) })).sort((a, b) => a.name.localeCompare(b.name)),
+      at: row.camp_synced_at };
   }
   const campPublic = (d) => (d ? { ...d, sources: undefined } : d);
   app.get('/api/perfil/campanas', perfilAuth, async (req, res) => {
@@ -902,7 +963,7 @@ module.exports = function (ctx) {
   app.put('/api/admin/clients/:id/campanas/ocultas', adminAuth, async (req, res) => {
     const list = (Array.isArray(req.body.hidden) ? req.body.hidden : []).map((x) => String(x).slice(0, 200)).slice(0, 200);
     await pool.query('UPDATE clients SET camp_hidden=$1 WHERE id=$2', [JSON.stringify(list), req.params.id]);
-    campCache.delete(Number(req.params.id)); res.json({ ok: true });
+    res.json({ ok: true });
   });
 
   // ¿el token de este cliente tiene los permisos necesarios? (no envía nada: solo devuelve acierto/fallo)
