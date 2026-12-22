@@ -44,6 +44,7 @@ th{color:var(--muted);font-weight:600}
 .kbsw.off{flex-direction:row}.kbsw.on{flex-direction:row-reverse;padding:5px 6px 5px 14px}
 .kbsw:disabled{opacity:.6;cursor:wait}
 .pill.off{background:var(--line);color:var(--muted)}
+.pill.acad{background:#e8ecfb;color:#3346a8}
 .link{font-family:ui-monospace,monospace;font-size:13px;background:var(--cream);padding:3px 8px;border-radius:6px;word-break:break-all}
 .err{color:var(--err);font-size:14px}
 .ans{padding:10px 0;border-bottom:1px solid var(--line)}
@@ -59,6 +60,7 @@ label.s{font-size:12px;color:var(--muted);display:block;margin:6px 0 2px}
 <body>
 <header><b>encuesty<i>.</i></b><div id="hdr"></div></header>
 <main id="app"></main>
+<script src="/static/curso.js"></script>
 <script src="/static/render.js"></script>
 <script src="/static/campanas.js"></script>
 <script>
@@ -94,7 +96,7 @@ async function viewList() {
     <div class="row"><button onclick="copy('${esc(baseUrl)}/mi-empresa',this)" title="Para tus clientes existentes: entran con su correo, su nombre y su empresa y llenan sus proyectos y preguntas frecuentes">Compartir enlace de Mi empresa</button>
     <button class="primary" onclick="newSurvey()">+ Nuevo cuestionario</button></div></div>
     ${surveys.map(s => `<div class="card"><div class="spread"><div>
-      <h2>${esc(s.title)} <span class="pill ${s.published ? 'ok' : 'off'}">${s.published ? 'Activo' : 'Pausado'}</span></h2>
+      <h2>${esc(s.title)} <span class="pill ${s.published ? 'ok' : 'off'}">${s.published ? 'Activo' : 'Pausado'}</span>${s.biz_type === 'academia' ? ' <span class="pill acad">Academias</span>' : ''}</h2>
       <div class="row"><span class="link">${esc(baseUrl)}/s/${esc(s.slug)}</span> <button class="sm" onclick="copy('${esc(baseUrl)}/s/${esc(s.slug)}',this)">Copiar enlace</button></div>
       <p class="muted" style="margin:8px 0 0">${s.total} cliente(s) · ${s.completed} completado(s) · ${s.total - s.completed} en curso</p></div>
       <div class="row"><a class="btn primary" href="#/s/${s.id}">Respuestas</a><a class="btn" href="#/editar/${s.id}">Editar preguntas</a></div></div></div>`).join('') || '<div class="card muted">Aún no hay cuestionarios.</div>'}`;
@@ -145,7 +147,7 @@ async function delResp(id, sid) { if (confirm('¿Eliminar esta respuesta y sus a
 
 /* ---------- editor de preguntas ---------- */
 let ed = null;
-const TYPES = { text: 'Texto corto', textarea: 'Texto largo', project: 'Proyectos (fichas con varios campos)', qa: 'Pregunta y respuesta (cuadro dividido)', email: 'Correo', phone: 'Teléfono', number: 'Número', url: 'Enlace (URL)', date: 'Fecha', radio: 'Opción única', checkbox: 'Casillas (varias)', file: 'Subir archivo' };
+const TYPES = { text: 'Texto corto', textarea: 'Texto largo', project: 'Proyectos o cursos (fichas con varios campos, según el tipo de negocio)', qa: 'Pregunta y respuesta (cuadro dividido)', email: 'Correo', phone: 'Teléfono', number: 'Número', url: 'Enlace (URL)', date: 'Fecha', radio: 'Opción única', checkbox: 'Casillas (varias)', file: 'Subir archivo' };
 async function viewEdit(id) {
   ed = await api('/surveys/' + id); hdr(); drawEditor();
 }
@@ -155,6 +157,8 @@ function drawEditor() {
   <div class="card"><div class="row"><div style="flex:2;min-width:220px"><label class="s">Título</label><input type="text" id="t" value="${esc(ed.title)}"></div>
     <div style="flex:1;min-width:180px"><label class="s">Enlace (/s/…)</label><input type="text" id="sl" value="${esc(ed.slug)}"></div></div>
     <label class="s">Mensaje de agradecimiento (pantalla final y correo al cliente)</label><textarea id="th">${esc(ed.thanks_message)}</textarea>
+    <label class="s" style="margin-top:8px">Tipo de negocio</label>
+    <select id="biz" style="max-width:420px"><option value="" ${!ed.biz_type ? 'selected' : ''}>Según el cliente (las fichas salen como proyectos o cursos según su tipo)</option><option value="inmobiliaria" ${ed.biz_type === 'inmobiliaria' ? 'selected' : ''}>Inmobiliarias (fichas de proyectos)</option><option value="academia" ${ed.biz_type === 'academia' ? 'selected' : ''}>Academias (fichas de cursos; los clientes nuevos se crean como academia)</option></select>
     <label class="row" style="margin-top:8px"><input type="checkbox" id="pub" ${ed.published ? 'checked' : ''}> Cuestionario activo (si lo pausas, el enlace deja de funcionar)</label></div>
   <div id="items">${items.map(itemHtml).join('')}</div>
   <div class="row"><button onclick="addItem('question')">+ Pregunta</button><button onclick="addItem('section')">+ Sección (nuevo paso)</button><button onclick="addItem('info')">+ Texto informativo</button></div><br>
@@ -180,7 +184,7 @@ function addItem(kind) {
 function mv(i, d) { const a = ed.schema.items, j = i + d; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; drawEditor(); }
 function rm(i) { if (confirm('¿Quitar este elemento? Las respuestas ya guardadas de esa pregunta se conservan en la base de datos.')) { ed.schema.items.splice(i, 1); drawEditor(); } }
 async function saveEd() {
-  const body = { title: t.value, slug: sl.value, thanks_message: th.value, published: pub.checked, schema: ed.schema };
+  const body = { title: t.value, slug: sl.value, thanks_message: th.value, published: pub.checked, schema: ed.schema, biz_type: document.getElementById('biz').value || null };
   try { ed = await api('/surveys/' + ed.id, { method: 'PUT', body: JSON.stringify(body) }); document.getElementById('ok').textContent = '✓ Guardado'; drawEditorKeepMsg(); }
   catch (e) { document.getElementById('ok').textContent = '⚠ ' + e.message; }
 }
@@ -199,17 +203,21 @@ async function viewClients() {
   const { clients, baseUrl } = await api('/clients'); hdr();
   $.innerHTML = `<div class="spread"><div style="flex:1 1 420px;min-width:0"><h1>Clientes</h1><p class="muted">Cada cliente tiene su perfil, sus proyectos y sus preguntas y respuestas. Aquí conectas la subcuenta de GHL de cada uno para alimentar a su agente de IA.</p></div>
     <div class="row" style="flex:0 0 auto"><button onclick="copy('${esc(baseUrl || location.origin)}/mi-empresa',this)" title="Para tus clientes existentes: entran con su correo, su nombre y su empresa y llenan sus proyectos y preguntas frecuentes">Compartir enlace de Mi empresa</button></div></div>
-    <div class="card" style="overflow:auto"><table><tr><th>Cliente</th><th>Correo</th><th>Cuestionarios</th><th>Proyectos</th><th>Preguntas</th><th>GHL</th><th>Última sincronización</th><th></th></tr>
-    ${clients.map(c => `<tr><td>${esc(c.name)}${c.company ? `<br><span class="muted">${esc(c.company)}</span>` : ''}</td><td>${esc(c.email)}</td><td>${c.surveys}</td><td>${c.projects}</td><td>${c.faqs}</td><td>${ghlPill(c)}</td><td>${c.connected ? fmt(c.kb_synced_at) : '—'}</td><td><a class="btn sm" href="#/cliente/${c.id}">Abrir</a></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Todavía no hay clientes.</td></tr>'}</table></div>`;
+    <div class="card" style="overflow:auto"><table><tr><th>Cliente</th><th>Correo</th><th>Cuestionarios</th><th>Proyectos / cursos</th><th>Preguntas</th><th>GHL</th><th>Última sincronización</th><th></th></tr>
+    ${clients.map(c => `<tr><td>${esc(c.name)}${c.company ? `<br><span class="muted">${esc(c.company)}</span>` : ''}${c.biz_type === 'academia' ? '<br><span class="pill acad">Academia</span>' : ''}</td><td>${esc(c.email)}</td><td>${c.surveys}</td><td>${c.projects}</td><td>${c.faqs}</td><td>${ghlPill(c)}</td><td>${c.connected ? fmt(c.kb_synced_at) : '—'}</td><td><a class="btn sm" href="#/cliente/${c.id}">Abrir</a></td></tr>`).join('') || '<tr><td colspan="8" class="muted">Todavía no hay clientes.</td></tr>'}</table></div>`;
 }
 async function viewClient(id) {
   const d = await api('/clients/' + id); hdr();
   const g = d.ghl; curLoc = g.locationId || "";
+  const acad = d.client.bizType === 'academia', w = acad ? 'cursos' : 'proyectos', W = acad ? 'Cursos' : 'Proyectos';
   $.innerHTML = `<p><a href="#/clientes" style="color:var(--brand)">← Clientes</a></p>
     <div class="spread"><div><h1>${esc(d.client.name)}</h1><p class="muted">${d.client.company ? esc(d.client.company) + ' · ' : ''}${esc(d.client.email)}</p></div><div class="row"><a class="btn sm" href="/api/admin/clients/${id}/ver-empresa" target="_blank" rel="noopener" title="Abre Mi empresa como la ve este cliente; lo que edites queda guardado en su perfil">Ver empresa</a>${ghlPill({ connected: g.connected, kb_error: g.error })}<button class="sm" onclick="renameClient(${id},'${esc(d.client.company || '').replace(/'/g, '')}')">Editar nombre y empresa</button><button class="danger sm" onclick="delClient(${id},'${esc(d.client.name).replace(/'/g, '')}')">Eliminar cliente</button></div></div>
+    <div class="card"><div class="spread" style="align-items:center"><div style="flex:1 1 300px"><h2 style="margin:0">Tipo de negocio</h2>
+      <p class="muted" style="margin:4px 0 0">Cambia lo que ve el cliente en Mi empresa (Proyectos o Cursos), su ficha y la página que lee su agente.</p></div>
+      <div class="row" style="flex:0 0 auto"><select id="biz" onchange="saveBiz(${id}, this)" aria-label="Tipo de negocio"><option value="inmobiliaria" ${acad ? '' : 'selected'}>Inmobiliaria</option><option value="academia" ${acad ? 'selected' : ''}>Academia (educación)</option></select><span id="bizmsg" class="muted"></span></div></div></div>
     <div class="card" id="campcard"></div>
     <div class="card"><h2>Personas con acceso a esta empresa (${1 + (d.members || []).length})</h2>
-      <p class="muted" style="margin:0 0 8px">Todas entran con su propio correo, ven el mismo perfil (proyectos, preguntas y archivos) y pueden editarlo juntas.</p>
+      <p class="muted" style="margin:0 0 8px">Todas entran con su propio correo, ven el mismo perfil (${w}, preguntas y archivos) y pueden editarlo juntas.</p>
       <table><tr><th>Nombre</th><th>Correo</th><th></th></tr>
         <tr><td>${esc(d.client.name)}</td><td>${esc(d.client.email)}</td><td><span class="pill ok">Principal</span></td></tr>
         ${(d.members || []).map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.email)}</td><td><button class="sm danger" onclick="delMember(${id},${m.id},'${esc(m.name).replace(/'/g, '')}')">Quitar acceso</button></td></tr>`).join('')}</table>
@@ -223,20 +231,20 @@ async function viewClient(id) {
         ${g.hasToken ? `<button onclick="syncNow(${id},this)">Sincronizar ahora</button><button class="danger" onclick="unlinkGhl(${id})">Desconectar</button>` : ''}</div>
       <div id="gmsg" style="margin-top:10px">${g.connected ? `<span class="muted">Base de conocimientos seleccionada: <code>${esc(g.kbId)}</code> · ${g.dirty ? 'cambios pendientes de enviar · ' : ''}última sincronización: ${esc(fmt(g.syncedAt))}</span>` : ''}${g.error ? `<div class="err" style="margin-top:6px">${esc(g.error)}</div>` : ''}</div>
       <div id="kbsel"></div></div>
-    <div class="card"><h2>Página de proyectos para el Web crawler</h2>
-      <p class="muted" style="margin:0 0 8px">Esta es la página de texto con todos los proyectos del cliente. Se registra sola en el Web crawler de su base de conocimientos y se vuelve a leer cuando el cliente cambia algo.</p>
+    <div class="card"><h2>Página de ${w} para el Web crawler</h2>
+      <p class="muted" style="margin:0 0 8px">Esta es la página de texto con todos los ${w} del cliente. Se registra sola en el Web crawler de su base de conocimientos y se vuelve a leer cuando el cliente cambia algo.</p>
       <div class="row"><input type="text" readonly value="${esc(d.kbUrl)}" onclick="this.select()" style="flex:1;min-width:260px"><button onclick="copy('${esc(d.kbUrl)}',this)">Copiar</button><a class="btn" href="${esc(d.kbUrl)}" target="_blank" rel="noopener">Abrir</a></div></div>
-    <div class="card"><div class="spread" style="align-items:flex-start"><h2 style="margin:0">Documentos de los proyectos (${d.docs.length})</h2>
+    <div class="card"><div class="spread" style="align-items:flex-start"><h2 style="margin:0">Documentos de los ${w} (${d.docs.length})</h2>
       <button type="button" id="kbsw" class="kbsw ${g.kbDocs ? 'on' : 'off'}" role="switch" aria-checked="${!!g.kbDocs}" onclick="toggleKbDocs(${id}, this)" title="Incluir esta lista de documentos en la base de conocimientos del agente"><span class="dot"></span><span class="lbl">${g.kbDocs ? 'Activo' : 'Inactivo'}</span></button></div>
       <p class="muted" style="margin:6px 0 10px">Archivos que el cliente subió, con la descripción que les puso. Cada uno tiene un código que usará la herramienta de envío del agente.</p>
       <p class="muted" style="margin:0 0 10px"><b>Activo</b> = el agente de este cliente conoce esta lista de documentos y los ofrece. Actívalo solo cuando la herramienta de envío ya esté configurada en su agente, para que no ofrezca documentos que no puede enviar.</p>
       ${d.docs.length ? d.docs.map(f => `<div class="ans"><div class="l">${esc(f.code)} · ${f.description ? esc(f.description) : '<span style="color:var(--warn)">⚠ falta descripción</span>'}</div><div class="a muted" style="font-size:13px">${esc(f.project)} · ${esc(f.filename)} (${f.size >= 1048576 ? (f.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1024)) + ' KB'}${f.origSize ? ', comprimido de ' + (f.origSize / 1048576).toFixed(1) + ' MB' : ''}) · <a href="/api/admin/files/${f.id}">Descargar</a> · <a href="#" onclick="editDocDesc(${f.id}, ${id}, this.dataset.d); return false" data-d="${esc(f.description)}">Editar descripción</a></div></div>`).join('') : '<p class="muted">Todavía no hay documentos.</p>'}</div>
     <div class="card"><h2>Herramienta de envío para el agente</h2>
-      <p class="muted" style="margin:0 0 10px">Permite que el agente de IA de este cliente envíe documentos (brochure, planos…) por el mismo chat donde habla con el cliente. Se configura en GHL como un <b>Custom API</b>: copia estos valores. No necesita autenticación: la clave secreta va dentro de la dirección.</p>
+      <p class="muted" style="margin:0 0 10px">Permite que el agente de IA de este cliente envíe documentos (${acad ? 'brochure, temario…' : 'brochure, planos…'}) por el mismo chat donde habla con el cliente. Se configura en GHL como un <b>Custom API</b>: copia estos valores. No necesita autenticación: la clave secreta va dentro de la dirección.</p>
       ${copyBlock('Dirección (Endpoint URL) · método POST', d.agent.url)}
       <div class="muted" style="font-size:13px;margin:4px 0 10px">Content-Type: <b>application/json</b> · Autenticación: <b>apagada</b> · <b>Use a raw JSON body: APAGADO</b> · Query parameter: <b>contactId</b> = <code>{{contact.id}}</code> <span>(confirma en tu GHL el nombre de la variable del contacto)</span></div>
-      ${fieldsBlock()}
-      ${copyBlock('¿Cuándo debe usarse la acción? (When should the action take place)', AGENT_WHEN)}
+      ${fieldsBlock(acad)}
+      ${copyBlock('¿Cuándo debe usarse la acción? (When should the action take place)', acad ? AGENT_WHEN_ACAD : AGENT_WHEN)}
       ${copyBlock('Qué decir después de ejecutarla (What to say after)', AGENT_AFTER)}
       <div class="row" style="margin-top:12px"><button class="primary" onclick="checkPerms(${id}, this)">Probar permisos del token</button><button onclick="regenKey(${id})">Regenerar clave</button></div>
       <div id="permres" style="margin-top:10px"></div>
@@ -246,13 +254,18 @@ async function viewClient(id) {
         const r = x.resp || {}, l = a => (a || []).map(esc).join('; ');
         const det = [r.enviados && r.enviados.length ? 'Enviados: ' + l(r.enviados) : '', r.fallidos && r.fallidos.length ? 'Fallidos: ' + l(r.fallidos) : '', r.no_encontrados && r.no_encontrados.length ? 'No encontró: ' + l(r.no_encontrados) : '', r.ambiguos && r.ambiguos.length ? 'Ambiguos: ' + l(r.ambiguos.map(z => typeof z === 'string' ? z : (z.pedido + (z.opciones ? ' (¿' + z.opciones.join(' / ') + '?)' : '')))) : '', r.disponibles ? 'Le ofreció ' + r.disponibles + ' documento(s) disponibles' : '', r.canal ? 'Canal: ' + esc(r.canal) : '', x.tag ? (x.tag === 'ok' ? '✓ Etiqueta encuesty+seguimiento puesta' : '<span style="color:var(--warn)">⚠ No se pudo poner la etiqueta: ' + esc(x.tag) + '</span>') : ''].filter(Boolean).join('<br>');
         const cls = ['enviado', 'enviando', 'parcial', 'ya_enviado'].includes(x.estado) ? 'ok' : x.estado === 'error' || x.estado === 'sin_conexion' ? 'warn' : 'off';
-        return `<tr><td>${esc(fmt(x.created_at))}</td><td>${who(x)}</td><td>${esc(x.asked || '—')}${x.project ? `<div class="muted">Proyecto: ${esc(x.project)}</div>` : ''}${x.raw ? `<details style="margin-top:4px"><summary class="muted" style="font-size:12px;cursor:pointer">Ver lo que envió el agente</summary><pre style="font-size:11.5px;white-space:pre-wrap;word-break:break-word;max-width:340px;background:#f6f4ee;border-radius:8px;padding:8px;margin:4px 0 0">${esc(x.raw)}</pre></details>` : ''}</td><td><span class="pill ${cls}">${esc(x.estado)}</span>${r.mensaje ? `<div style="font-size:12px;margin-top:4px">${esc(r.mensaje)}</div>` : ''}${det ? `<div class="muted" style="font-size:12px;margin-top:2px">${det}</div>` : ''}</td><td>${x.ms ?? ''}</td></tr>`;
+        return `<tr><td>${esc(fmt(x.created_at))}</td><td>${who(x)}</td><td>${esc(x.asked || '—')}${x.project ? `<div class="muted">${acad ? 'Curso' : 'Proyecto'}: ${esc(x.project)}</div>` : ''}${x.raw ? `<details style="margin-top:4px"><summary class="muted" style="font-size:12px;cursor:pointer">Ver lo que envió el agente</summary><pre style="font-size:11.5px;white-space:pre-wrap;word-break:break-word;max-width:340px;background:#f6f4ee;border-radius:8px;padding:8px;margin:4px 0 0">${esc(x.raw)}</pre></details>` : ''}</td><td><span class="pill ${cls}">${esc(x.estado)}</span>${r.mensaje ? `<div style="font-size:12px;margin-top:4px">${esc(r.mensaje)}</div>` : ''}${det ? `<div class="muted" style="font-size:12px;margin-top:2px">${det}</div>` : ''}</td><td>${x.ms ?? ''}</td></tr>`;
       }).join('') + '</table></div>' : '<p class="muted">Todavía el agente no ha usado la herramienta.</p>'}
       <h2 style="margin-top:18px">Envíos recientes (${d.agent.sends.length})</h2>
       ${d.agent.sends.length ? '<div style="overflow:auto"><table><tr><th>Fecha</th><th>Cliente (contacto)</th><th>Documento</th><th>Canal</th><th>Estado</th></tr>' + d.agent.sends.map(x => `<tr><td>${esc(fmt(x.created_at))}</td><td>${who(x)}</td><td>${esc(x.code)} · ${esc(x.description)}</td><td>${esc(x.channel)}</td><td><span class="pill ${x.status === 'enviado' ? 'ok' : x.status === 'error' ? 'warn' : 'off'}">${esc(x.status)}</span>${x.error ? `<div class="err" style="font-size:12px">${esc(x.error)}</div>` : ''}</td></tr>`).join('') + '</table></div>' : '<p class="muted">Aún no se ha enviado ningún documento.</p>'}</div>
-    <div class="card"><h2>Proyectos (${d.projects.length})</h2>${d.projects.length ? d.projects.map(p => `<div style="margin:10px 0 14px"><div class="muted" style="font-size:12px">Origen: ${esc(p.origin)}</div><div style="white-space:pre-wrap">${esc(p.text)}</div></div>`).join('') : '<p class="muted">Sin proyectos todavía.</p>'}</div>
+    <div class="card"><h2>${W} (${d.projects.length})</h2>${d.projects.length ? d.projects.map(p => `<div style="margin:10px 0 14px"><div class="muted" style="font-size:12px">Origen: ${esc(p.origin)}</div><div style="white-space:pre-wrap">${esc(p.text)}</div></div>`).join('') : `<p class="muted">Sin ${w} todavía.</p>`}</div>
     <div class="card"><h2>Preguntas y respuestas (${d.faqs.length})</h2>${d.faqs.length ? d.faqs.map(f => `<div class="ans"><div class="l">${esc(f.question)} <span class="pill ${f.state === 'synced' ? 'ok' : f.state === 'local' ? 'off' : 'warn'}">${{ synced: 'En GHL', pending: 'Pendiente', error: 'Error', local: 'Solo en Encuesty' }[f.state] || esc(f.state)}</span></div><div class="a">${esc(f.answer)}</div>${f.error ? `<div class="err">${esc(f.error)}</div>` : ''}</div>`).join('') : '<p class="muted">Sin preguntas todavía.</p>'}</div>`;
   loadAdminCamp(id);
+}
+async function saveBiz(id, sel) {
+  const m = document.getElementById('bizmsg'); sel.disabled = true; m.textContent = 'Guardando…';
+  try { await api('/clients/' + id + '/tipo', { method: 'PUT', body: JSON.stringify({ bizType: sel.value }) }); viewClient(id); }
+  catch (e) { m.textContent = '⚠ ' + e.message; sel.disabled = false; }
 }
 async function loadAdminCamp(id, refresh) {
   const el = document.getElementById('campcard'); if (!el) return;
@@ -291,9 +304,13 @@ const AGENT_FIELDS = [
   { name: 'documentos', required: true, desc: 'Códigos DOC-xx (lo ideal) o descripción de los documentos que pidió el cliente, separados por coma. Ej: DOC-18, DOC-21', example: 'DOC-18, DOC-21' },
   { name: 'proyecto', required: false, desc: 'Nombre del proyecto al que se refiere el cliente, si lo mencionó', example: 'Ecos Del Mar residences' },
 ];
-function fieldsBlock() {
+const AGENT_FIELDS_ACAD = [
+  AGENT_FIELDS[0],
+  { name: 'proyecto', required: false, desc: 'Nombre del curso al que se refiere el interesado, si lo mencionó', example: 'Barismo profesional' },
+];
+function fieldsBlock(acad) {
   const cp = (t) => `<button class="sm" data-t="${encodeURIComponent(t)}" onclick="copy(decodeURIComponent(this.dataset.t), this)">Copiar</button>`;
-  return `<div style="margin:8px 0"><div class="muted" style="font-size:12px;font-weight:600;margin-bottom:3px">Data collection → pestaña «Form» → «Add new» (crea estos 2 campos)</div>` + AGENT_FIELDS.map((f, i) => `<div style="background:var(--cream);border-radius:12px;padding:10px 12px;margin:6px 0;font-size:13px">
+  return `<div style="margin:8px 0"><div class="muted" style="font-size:12px;font-weight:600;margin-bottom:3px">Data collection → pestaña «Form» → «Add new» (crea estos 2 campos)</div>` + (acad ? AGENT_FIELDS_ACAD : AGENT_FIELDS).map((f, i) => `<div style="background:var(--cream);border-radius:12px;padding:10px 12px;margin:6px 0;font-size:13px">
     <div style="font-weight:700;margin-bottom:6px">Campo ${i + 1}${f.required ? '' : ' (opcional)'}</div>
     <div class="row" style="margin:3px 0"><span style="width:120px" class="muted">Field name</span><code style="flex:1">${esc(f.name)}</code>${cp(f.name)}</div>
     <div class="row" style="margin:3px 0"><span style="width:120px" class="muted">Tipo / dónde</span><span style="flex:1"><b>String</b> · in: <b>Body</b> · Required: <b>${f.required ? 'marcado ✓' : 'sin marcar'}</b></span></div>
@@ -302,6 +319,7 @@ function fieldsBlock() {
     <div class="row" style="margin:3px 0"><span style="width:120px" class="muted">Enums</span><span class="muted">déjalo vacío</span></div></div>`).join('') + '</div>';
 }
 const AGENT_WHEN = 'Úsala cada vez que el cliente pida recibir documentos o información: brochure, planos, listado de precios, fotos, video, "la info" o "mándame la información", aunque no diga "documento". Si no dice el proyecto, usa el del anuncio. En "documentos" pasa el código DOC-xx de la lista del proyecto en la base de conocimiento; si no lo encuentras, pasa el nombre del documento (ej: brochure). Varios: sepáralos con coma. En "proyecto" pasa el nombre del proyecto.';
+const AGENT_WHEN_ACAD = 'Úsala cada vez que el interesado pida recibir documentos o información: brochure, temario, horarios, precios, fotos, video, "la info" o "mándame la información", aunque no diga "documento". Si no dice el curso, usa el del anuncio. En "documentos" pasa el código DOC-xx de la lista del curso en la base de conocimiento; si no lo encuentras, pasa el nombre del documento (ej: temario). Varios: sepáralos con coma. En "proyecto" pasa el nombre del curso.';
 const AGENT_AFTER = 'Si indica que se envió o se está enviando, di "Aquí está" y que se lo mandas por este chat. Si hay varias opciones, pregunta cuál quiere, sin códigos. Si no está disponible, di que no lo tienes. Si hay error, no digas que lo enviaste: di que un asesor se lo manda. No menciones la herramienta.';
 function copyBlock(label, text) {
   return `<div style="margin:8px 0"><div class="muted" style="font-size:12px;font-weight:600;margin-bottom:3px">${esc(label)}</div><div class="row" style="align-items:flex-start;flex-wrap:nowrap"><pre style="flex:1;margin:0;white-space:pre-wrap;word-break:break-all;background:var(--cream);border-radius:10px;padding:8px 10px;font-size:12.5px;max-height:160px;overflow:auto">${esc(text)}</pre><button class="sm" data-t="${encodeURIComponent(text)}" onclick="copy(decodeURIComponent(this.dataset.t), this)">Copiar</button></div></div>`;

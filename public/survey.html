@@ -207,13 +207,16 @@ body.embed{background:transparent}
   <div class="topbar"><div class="brand">encuesty<b>.</b></div><a class="miemp" href="/perfil">Mi empresa</a></div>
   <div id="app"><div class="card"><p class="muted">Cargando…</p></div></div>
 </div>
+<script src="/static/curso.js"></script>
 <script>
 const slug = location.pathname.split('/')[2];
 const EMBED = new URLSearchParams(location.search).has('embed');
 if (EMBED) document.body.classList.add('embed');
 const $app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let state = { survey: null, steps: [], step: 0, answers: {}, files: [], name: '', completed: false, saved: '' };
+let state = { survey: null, steps: [], step: 0, answers: {}, files: [], name: '', completed: false, saved: '', biz: 'inmobiliaria' };
+const ACAD = () => state.biz === 'academia'; // academia: las fichas son cursos en vez de proyectos
+const W = () => ACAD() ? { one: 'curso', One: 'Curso' } : { one: 'proyecto', One: 'Proyecto' };
 let pending = {}, timer = null, saving = false;
 
 async function api(path, opts = {}) {
@@ -274,7 +277,7 @@ function renderLogin(title, needName = false, email = '') {
 function begin(r) {
   state.survey = r.survey; state.steps = buildSteps(r.survey.schema.items);
   state.steps.forEach((st, n) => st.items.forEach(i => { if (i.kind === 'question') secOf[i.id] = n; }));
-  state.answers = r.answers || {}; state.files = r.files || []; state.name = r.name; state.clientKey = r.clientKey || ''; state.revs = r.revs || null;
+  state.answers = r.answers || {}; state.files = r.files || []; state.name = r.name; state.clientKey = r.clientKey || ''; state.revs = r.revs || null; state.biz = r.bizType || 'inmobiliaria';
   state.step = Math.min(r.step || 0, state.steps.length - 1);
   state.completed = r.status === 'completed';
   state.thanks = r.survey.thanks;
@@ -365,7 +368,7 @@ function getProjects(id) {
 }
 function projectsInner(id) {
   const arr = getProjects(id);
-  return arr.map((p, i) => projectCard(id, p, i)).join('') + `<button type="button" class="qa-add" data-pj-add="${id}">+ Añadir otro proyecto</button>`;
+  return arr.map((p, i) => (ACAD() ? courseCard : projectCard)(id, p, i)).join('') + `<button type="button" class="qa-add" data-pj-add="${id}">+ Añadir otro ${W().one}</button>`;
 }
 function projectCard(id, p, i) {
   const inp = (f, label, ph) => `<div><label class="pj-l">${label}</label><input type="text" data-p="${i}" data-f="${f}" value="${esc(p[f])}" placeholder="${esc(ph)}"></div>`;
@@ -396,12 +399,43 @@ function projectCard(id, p, i) {
     </div>
   </div>`;
 }
+function courseCard(id, p, i) {
+  const inp = (f, label, ph) => `<div><label class="pj-l">${label}</label><input type="text" data-p="${i}" data-f="${f}" value="${esc(p[f])}" placeholder="${esc(ph)}"></div>`;
+  const ta = (f, label, ph, rows, max) => `<label class="pj-l">${label}</label><textarea rows="${rows}" data-p="${i}" data-f="${f}" maxlength="${max}" placeholder="${esc(ph)}">${esc(p[f])}</textarea>`;
+  const modes = typeList(p.type);
+  return `<div class="pj-card">
+    <div class="pj-head"><span class="pj-title">Curso ${i + 1}${i === 0 ? (findQ(id)?.first_tag ?? ' · primera campaña') : ''}</span>${i > 0 ? `<button type="button" class="pj-x" data-pj-del="${i}">Quitar curso</button>` : ''}</div>
+    <div class="pj-grid3">${inp('name', 'Nombre del curso', 'Ej: Barismo profesional')}${inp('duration', 'Duración', 'Ej: 8 semanas · 48 horas')}${inp('delivery', 'Próximo inicio', 'Ej: 13 de enero 2027')}</div>
+    <div class="pj-row"><label class="pj-l">Modalidad <span class="muted" style="font-weight:400">(puedes marcar más de una)</span></label>
+      <div class="pj-types">${CURSO.MODES.map(t => `<label class="opt ${modes.includes(t) ? 'on' : ''}"><input type="checkbox" data-p="${i}" data-tc="${esc(t)}" ${modes.includes(t) ? 'checked' : ''}><span>${esc(t)}</span></label>`).join('')}<input type="text" class="type-other" data-p="${i}" data-f="location" maxlength="300" value="${esc(p.location)}" placeholder="Sede o dirección (si es presencial)" aria-label="Sede o dirección"></div></div>
+    <div class="un-top"><label class="pj-l">Grupos y horarios</label><span class="pj-hint">Una fila por cada grupo abierto (solo los que tienen cupo)</span></div>
+    ${p.units.map((u, j) => `<div class="un-item">${p.units.length > 1 ? `<button type="button" class="un-grip" data-grip="${i}:${j}" aria-label="Arrastra para cambiar el orden de este grupo" title="Arrastra para cambiar el orden">⠿</button>` : ''}<div class="un-row">
+      <input type="text" data-p="${i}" data-u="${j}" data-uf="type" value="${esc(u.type)}" placeholder="Horario · Ej: Sábados 9 am – 1 pm" aria-label="Horario del grupo">
+      <input type="text" data-p="${i}" data-u="${j}" data-uf="price" value="${esc(u.price)}" placeholder="Precio · Ej: RD$ 18,500" aria-label="Precio">
+      <input type="text" data-p="${i}" data-u="${j}" data-uf="size" value="${esc(u.size)}" placeholder="Cupos libres" aria-label="Cupos disponibles">
+      ${p.units.length > 1 ? `<button type="button" class="pj-x" data-un-del="${i}:${j}" aria-label="Quitar este grupo">×</button>` : '<span></span>'}
+      <input type="text" class="un-note" data-p="${i}" data-u="${j}" data-uf="note" maxlength="300" value="${esc(u.note)}" placeholder="Nota de este grupo (opcional) · Ej: grupo intensivo, últimos 3 cupos" aria-label="Nota de este grupo"></div></div>`).join('')}
+    <button type="button" class="pj-addunit" data-un-add="${i}">+ Añadir otro grupo</button>
+    ${ta('payment', 'Inscripción y formas de pago', 'Ej: Inscripción RD$ 2,000 · 3 cuotas mensuales · 10% de descuento pagando completo · tarjeta o transferencia', 1, 3000)}
+    <label class="pj-l">Qué incluye <span class="muted" style="font-weight:400">(toca lo que incluye)</span></label>
+    <div class="chips">${CURSO.INCLUDES.map(a => `<label class="opt chip ${p.amenities.includes(a) ? 'on' : ''}"><input type="checkbox" data-p="${i}" data-am="1" value="${esc(a)}" ${p.amenities.includes(a) ? 'checked' : ''}><span>${esc(a)}</span></label>`).join('')}<input type="text" class="am-other" data-p="${i}" data-f="amenities_other" value="${esc(p.amenities_other)}" placeholder="Otros (menciona lo que no esté en la lista)" aria-label="Otras cosas que incluye"></div>
+    ${ta('audience', 'Para quién es y requisitos', 'Ej: para personas sin experiencia previa · desde 16 años', 1, 600)}
+    ${ta('syllabus', 'Temario', 'Los módulos o temas principales. Ej: 1. Origen y tipos de café · 2. Extracción de espresso · 3. Arte latte', 4, 3000)}
+    ${ta('notes', 'Notas', 'Cualquier información útil que quieras que maneje tu agente sobre este curso. Ej: quién da las clases, qué pasa si se falta a una clase.', 3, 3000)}
+    <div class="pj-media">
+      <div class="pj-mt">Documentos del curso</div>
+      <div class="pj-mh">Brochure, temario, fotos, horarios… Tu agente de IA podrá enviárselos a los interesados. Crea un documento por cada cosa, elige su categoría y súbele todos los archivos que necesites (por ejemplo, un documento "Fotos" con 10 fotos de las clases).</div>
+      <div class="doc-list" id="fl-${esc(id + '#' + p.id)}">${docsHtml(id + '#' + p.id)}</div>
+      <div class="pj-mh" style="margin-top:6px">PDF, imágenes o videos. Lo que pese más de 55 MB se comprime solo al subirlo, para que se pueda enviar por WhatsApp (puede tardar un poco).</div>
+    </div>
+  </div>`;
+}
 function bindProjects() {
   document.querySelectorAll('[data-pj]').forEach(root => {
     const id = root.dataset.pj;
     const redraw = (focusSel) => { root.innerHTML = projectsInner(id); bind(); if (focusSel) root.querySelector(focusSel)?.focus(); };
     const grow = el => { if (!el.value) { el.style.height = '34px'; return; } el.style.height = 'auto'; el.style.height = Math.max(34, el.scrollHeight + 2) + 'px'; };
-    root.querySelectorAll('textarea[data-f=payment]').forEach(grow);
+    root.querySelectorAll('textarea[data-f=payment],textarea[data-f=audience]').forEach(grow);
     root.querySelectorAll('[data-grip]').forEach(g => {
       const [pi, ji] = g.dataset.grip.split(':').map(Number);
       const moveTo = (to, focus) => { if (document.activeElement && document.activeElement !== g && document.activeElement.blur) document.activeElement.blur(); const arr = getProjects(id); const us = arr[pi].units; if (to < 0 || to >= us.length || to === ji) return; const [u] = us.splice(ji, 1); us.splice(to, 0, u); setAns(id, arr); redraw(focus); };
@@ -422,14 +456,15 @@ function bindProjects() {
     root.oninput = root.onchange = e => {
       const t = e.target;
       if (t.dataset.p === undefined) return;
-      if (t.dataset.f === 'payment') grow(t);
+      if (t.dataset.f === 'payment' || t.dataset.f === 'audience') grow(t);
       const arr = getProjects(id), p = arr[+t.dataset.p];
       if (t.dataset.uf === 'price' && e.type === 'input') fmtPriceInput(t);
-      if (t.dataset.uf === 'size' && e.type === 'change') { const n = normSize(t.value); if (n !== t.value) t.value = n; }
+      if (t.dataset.uf === 'size' && e.type === 'change' && !ACAD()) { const n = normSize(t.value); if (n !== t.value) t.value = n; }
       if (t.dataset.uf) p.units[+t.dataset.u][t.dataset.uf] = t.value;
       else if (t.dataset.am !== undefined) { const set = new Set(p.amenities); t.checked ? set.add(t.value) : set.delete(t.value); p.amenities = [...set]; t.closest('.opt').classList.toggle('on', t.checked); }
       else if (t.dataset.tc !== undefined || t.dataset.to !== undefined) {
-        const card = t.closest('.pj-card'), on = TYPE_BASE.filter(b => card.querySelector(`[data-tc="${b}"]`).checked), other = card.querySelector('[data-to]').value.split(',').map(x => x.trim()).filter(Boolean);
+        const base = ACAD() ? CURSO.MODES : TYPE_BASE;
+        const card = t.closest('.pj-card'), on = base.filter(b => card.querySelector(`[data-tc="${b}"]`)?.checked), other = (card.querySelector('[data-to]')?.value || '').split(',').map(x => x.trim()).filter(Boolean);
         p.type = [...on, ...other.filter(x => !on.includes(x))].join(', ');
         card.querySelectorAll('[data-tc]').forEach(c => c.closest('.opt').classList.toggle('on', c.checked));
       }
@@ -442,7 +477,7 @@ function bindProjects() {
       if (b.dataset.pjAdd) { arr.push(newProject()); setAns(id, arr); redraw(`.pj-card:last-of-type [data-f=name]`); }
       else if (b.dataset.pjDel) {
         const pr = arr[+b.dataset.pjDel], fs = state.files.filter(f => f.question_id === id + '#' + pr.id);
-        if (confirm('¿Quitar este proyecto' + (fs.length ? ', su información y sus ' + fs.length + ' archivo(s)' : ' y su información') + '?')) {
+        if (confirm('¿Quitar este ' + W().one + (fs.length ? ', su información y sus ' + fs.length + ' archivo(s)' : ' y su información') + '?')) {
           Promise.all(fs.map(f => api('/file/' + f.id, { method: 'DELETE' }).catch(() => {}))).then(() => {
             state.files = state.files.filter(f => f.question_id !== id + '#' + pr.id);
             arr.splice(arr.indexOf(pr), 1); if (slug === '__proyectos') removedIds.add(pr.id); setAns(id, arr); redraw(); updateProgress();
@@ -518,12 +553,13 @@ function openViewer(id, name) {
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-viewfile]'); if (b) openViewer(b.dataset.viewfile, b.dataset.fname); });
 /* ---------- documentos del proyecto: categoría + detalle, varios archivos por documento ---------- */
-const DOC_CATS = ['Brochure', 'Fotos / Renders', 'Videos', 'Planos', 'Disponibilidad', 'Otro'];
+const DOC_CATS_INMO = ['Brochure', 'Fotos / Renders', 'Videos', 'Planos', 'Disponibilidad', 'Otro'];
+const docCats = () => ACAD() ? CURSO.DOC_CATS : DOC_CATS_INMO;
 const pendingDocs = {}; // documentos nuevos sin archivos todavía, por proyecto
 const compNotes = {};   // aviso de compresión por archivo
 function parseLabel(l) {
   l = String(l || '').trim(); if (!l) return { cat: '', detail: '' };
-  for (const c of DOC_CATS.slice(0, -1)) {
+  for (const c of docCats().slice(0, -1)) {
     if (l.toLowerCase() === c.toLowerCase()) return { cat: c, detail: '' };
     if (l.toLowerCase().startsWith(c.toLowerCase() + ' – ')) return { cat: c, detail: l.slice(c.length + 3).trim() };
   }
@@ -544,8 +580,8 @@ function dgHtml(qid, g) {
   const { cat, detail } = g.pending ? g : parseLabel(g.label), ok = !!mkLabel(cat, detail);
   return `<div class="dg" data-dg="${esc(g.key)}" data-qid="${esc(qid)}" data-label="${esc(g.label || '')}">
   <div class="dg-head">
-    <select data-dgcat class="${cat ? '' : 'need'}" aria-label="Categoría del documento"><option value="">Elige la categoría…</option>${DOC_CATS.map(c => `<option ${c === cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
-    <input type="text" data-dgdet maxlength="80" class="${cat === 'Otro' && !detail ? 'need' : ''}" value="${esc(detail)}" placeholder="${cat === 'Otro' ? 'Nombre del documento (obligatorio)' : 'Detalle (opcional). Ej: 2 habitaciones'}" aria-label="Detalle del documento">
+    <select data-dgcat class="${cat ? '' : 'need'}" aria-label="Categoría del documento"><option value="">Elige la categoría…</option>${docCats().map(c => `<option ${c === cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+    <input type="text" data-dgdet maxlength="80" class="${cat === 'Otro' && !detail ? 'need' : ''}" value="${esc(detail)}" placeholder="${cat === 'Otro' ? 'Nombre del documento (obligatorio)' : ACAD() ? 'Detalle (opcional). Ej: Instalaciones' : 'Detalle (opcional). Ej: 2 habitaciones'}" aria-label="Detalle del documento">
     <button type="button" class="pj-x" data-dgdel>Quitar documento</button>
   </div>
   <div class="dg-files">${(g.files || []).map(dgFile).join('')}</div>
@@ -731,7 +767,7 @@ async function submitAll() {
   const miss = allQs().filter(it => it.required && !isAnswered(it));
   if (miss.length) {
     miss.forEach(m => document.querySelector(`[data-q="${m.id}"]`)?.classList.add('field-err'));
-    err.textContent = miss.length === 1 && miss[0].type === 'project' ? 'Escribe al menos el nombre del primer proyecto (lo marqué en rojo).' : miss.length === 1 ? 'Falta responder una pregunta obligatoria (*). La marqué en rojo.' : `Faltan ${miss.length} preguntas obligatorias (*). Las marqué en rojo.`;
+    err.textContent = miss.length === 1 && miss[0].type === 'project' ? `Escribe al menos el nombre del primer ${W().one} (lo marqué en rojo).` : miss.length === 1 ? 'Falta responder una pregunta obligatoria (*). La marqué en rojo.' : `Faltan ${miss.length} preguntas obligatorias (*). Las marqué en rojo.`;
     return document.querySelector(`[data-q="${miss[0].id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
   const docsMiss = [...document.querySelectorAll('.dg[data-label=""]')].filter(dg => dg.querySelector('.dg-file'));

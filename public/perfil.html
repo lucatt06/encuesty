@@ -72,7 +72,7 @@ async function api(path, opts = {}) {
 function gate(needName = false, email = '', nm0 = '', co0 = '') {
   document.getElementById('hdr').innerHTML = '';
   $.innerHTML = `<div class="card gate"><h1>Mi empresa</h1>
-    <p class="muted">${needName ? 'Es tu primera vez aquí. Cuéntanos quién eres para crear tu perfil.' : 'Escribe tu correo para ver y actualizar tus proyectos y tus preguntas y respuestas.'}</p>
+    <p class="muted">${needName ? 'Es tu primera vez aquí. Cuéntanos quién eres para crear tu perfil.' : 'Escribe tu correo para ver y actualizar la información de tu empresa y tus preguntas y respuestas.'}</p>
     <form id="f"><label class="q">Correo electrónico</label>
       <input type="email" id="email" required autocomplete="email" value="${esc(email)}" ${needName ? 'readonly' : 'autofocus'} placeholder="tu@correo.com">
       ${needName ? `<label class="q">Tu nombre</label><input type="text" id="name" required autocomplete="name" autofocus maxlength="120" value="${esc(nm0)}" placeholder="Nombre y apellido">
@@ -106,7 +106,7 @@ function banner() {
 function render() {
   $.innerHTML = `${me.admin ? '<div class="banner warn">👁️ <span>Estás viendo esta empresa como administrador. Lo que cambies aquí se guarda en el perfil del cliente.</span></div>' : ''}<h1>Hola, ${esc(me.name)}</h1><div class="muted">${me.company ? esc(me.company) + ' · ' : ''}${esc(me.email)}</div>${banner()}
     <div class="tabs">
-      ${[['campanas', 'Campañas'], ['proyectos', 'Proyectos'], ['faqs', 'Preguntas y respuestas'], ['cuestionarios', 'Mis cuestionarios']].map(([k, l]) => `<button class="tab ${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}
+      ${[['campanas', 'Campañas'], ['proyectos', me.bizType === 'academia' ? 'Cursos' : 'Proyectos'], ['faqs', 'Preguntas y respuestas'], ['cuestionarios', 'Mis cuestionarios']].map(([k, l]) => `<button class="tab ${tab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}
     </div><div class="card" id="panel"></div>`;
   document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; try { sessionStorage.setItem('perfil-tab', tab); } catch {} editing = null; adding = false; render(); });
   (({ campanas: panelCampanas, proyectos: panelProyectos, faqs: panelFaqs, cuestionarios: panelCuestionarios })[tab] || panelCampanas)();
@@ -126,10 +126,11 @@ async function panelCampanas(refresh) {
 }
 /* ---------- proyectos (editor incrustado) ---------- */
 function panelProyectos() {
-  document.getElementById('panel').innerHTML = `<h2>Mis proyectos</h2>
-    <p class="muted" style="margin:0 0 10px">Aquí están los proyectos que has registrado. Puedes editarlos o añadir más${me.connected ? '; tu agente de IA se actualiza solo' : ''}. Todo se guarda automáticamente.</p>
+  const w = me.bizType === 'academia' ? 'cursos' : 'proyectos';
+  document.getElementById('panel').innerHTML = `<h2>Mis ${w}</h2>
+    <p class="muted" style="margin:0 0 10px">Aquí están los ${w} que has registrado. Puedes editarlos o añadir más${me.connected ? '; tu agente de IA se actualiza solo' : ''}. Todo se guarda automáticamente.</p>
     <div class="saved" id="saved"></div>
-    <iframe id="pj" src="/s/__proyectos?embed=1" title="Mis proyectos"></iframe>`;
+    <iframe id="pj" src="/s/__proyectos?embed=1" title="Mis ${w}"></iframe>`;
 }
 window.addEventListener('message', e => {
   if (e.origin !== location.origin || !e.data) return;

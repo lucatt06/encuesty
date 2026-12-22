@@ -1,6 +1,7 @@
 /* Perfil del cliente, preguntas y respuestas, y sincronización con la base de conocimientos de GHL */
 const crypto = require('crypto');
 const util = require('util');
+const CURSO = require('./public/curso.js');
 
 module.exports = function (ctx) {
   const { app, pool, readToken, makeToken, cookies, setCookie, validEmail, baseUrl, esc, adminAuth, s3Delete, rateLimit, SECRET, PUB, fileUrl } = ctx;
@@ -36,6 +37,7 @@ module.exports = function (ctx) {
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS kb_docs BOOLEAN NOT NULL DEFAULT false;
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS agent_key TEXT;
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS camp_hidden TEXT;
+      ALTER TABLE clients ADD COLUMN IF NOT EXISTS biz_type TEXT NOT NULL DEFAULT 'inmobiliaria';
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS camp_synced_at TIMESTAMPTZ;
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS camp_error TEXT;
       ALTER TABLE clients ADD COLUMN IF NOT EXISTS camp_meta TEXT;
@@ -128,7 +130,7 @@ module.exports = function (ctx) {
   /* ---------- proyectos del cliente (agregados de todas sus respuestas) ---------- */
   const T = (v) => String(v ?? '').trim();
   const typeTxt = (t) => (T(t) === 'Ambos' ? 'Villas, Apartamentos' : T(t));
-  const isBlank = (p) => !(T(p.name) || T(p.location) || T(p.type) || T(p.delivery) || T(p.payment) || T(p.amenities_other) || T(p.notes) || (p.amenities || []).length || (p.links || []).length || (p.units || []).some((u) => T(u.type) || T(u.price) || T(u.size) || T(u.note)));
+  const isBlank = (p) => !(T(p.name) || T(p.duration) || T(p.audience) || T(p.syllabus) || T(p.location) || T(p.type) || T(p.delivery) || T(p.payment) || T(p.amenities_other) || T(p.notes) || (p.amenities || []).length || (p.links || []).length || (p.units || []).some((u) => T(u.type) || T(u.price) || T(u.size) || T(u.note)));
   const S = (v, n) => String(v ?? '').slice(0, n);
   function cleanProject(p) {
     const arr = (x, n, m) => (Array.isArray(x) ? x : []).slice(0, n).map((v) => S(v, m)).filter((v) => v.trim());
@@ -138,8 +140,12 @@ module.exports = function (ctx) {
       units: (Array.isArray(p.units) ? p.units : []).slice(0, 40).map((u) => ({ type: S(u && u.type, 200), price: S(u && u.price, 100), size: S(u && u.size, 100), note: S(u && u.note, 300) })),
       links: arr(p.links, 30, 500).filter((l) => /^https?:\/\//i.test(l)),
       delivery: S(p.delivery, 100), payment: S(p.payment, 3000), amenities: arr(p.amenities, 60, 100), amenities_other: S(p.amenities_other, 400), notes: S(p.notes, 3000),
+      // campos solo de cursos: se guardan únicamente si tienen algo (así las fichas inmobiliarias no cambian)
+      ...(T(p.duration) ? { duration: S(p.duration, 100) } : {}), ...(T(p.audience) ? { audience: S(p.audience, 600) } : {}), ...(T(p.syllabus) ? { syllabus: S(p.syllabus, 3000) } : {}),
     };
   }
+  const isAcad = (c) => !!c && c.biz_type === 'academia';
+  const unitName = (c) => (isAcad(c) ? 'Curso' : 'Proyecto');
   async function clientProjects(clientId) {
     const { rows } = await pool.query(`SELECT r.id AS rid, r.answers, s.slug, s.title, s.schema FROM responses r JOIN surveys s ON s.id=r.survey_id
       WHERE r.client_id=$1 ORDER BY r.started_at, r.id`, [clientId]);
@@ -193,7 +199,7 @@ module.exports = function (ctx) {
     const vfiles = files.rows.filter((f) => toVirtual.has(f.question_id)).map((f) => ({ ...f, question_id: toVirtual.get(f.question_id) }));
     const withFiles = new Set(vfiles.map((f) => f.question_id.split('#')[1]));
     const list = projs.filter((x) => !isBlank(x.project) || withFiles.has(x.uid)).map((x) => x.project);
-    return { survey: { title: 'Proyectos', slug: VIRTUAL, schema: virtualSchema, thanks: '' }, answers: { proyectos: list }, step: 0, status: 'in_progress', files: vfiles, clientKey: String(client.id), revs: Object.fromEntries(projs.map((x) => [x.uid, revOf(x.project)])) };
+    return { survey: { title: isAcad(client) ? 'Cursos' : 'Proyectos', slug: VIRTUAL, schema: virtualSchema, thanks: '' }, bizType: client.biz_type || 'inmobiliaria', answers: { proyectos: list }, step: 0, status: 'in_progress', files: vfiles, clientKey: String(client.id), revs: Object.fromEntries(projs.map((x) => [x.uid, revOf(x.project)])) };
   }
   async function virtualSave(clientId, arr, removed, base) {
     if (!Array.isArray(arr)) return;
@@ -266,6 +272,7 @@ module.exports = function (ctx) {
         WHERE r.client_id=$1 AND length(trim(coalesce(f.description,'')))>0 ORDER BY f.id`, [client.id]);
       for (const g of groupDocs(fr.rows)) { if (!docsByKey.has(g.question_id)) docsByKey.set(g.question_id, []); docsByKey.get(g.question_id).push(g); }
     }
+    if (isAcad(client)) return kbHtmlCursos(co, projs, docsByKey);
     // Cada dato lleva el nombre del proyecto: GHL parte el texto en trozos y cada trozo debe saber a que proyecto pertenece.
     const body = projs.map((x, i) => {
       const docs = docsByKey.get(`${x.qid}#${x.uid}`) || [];
@@ -289,6 +296,23 @@ module.exports = function (ctx) {
       + (projs.length ? `<p>Información de los proyectos inmobiliarios de ${esc(co)}. Total de proyectos: ${projs.length}.</p>\n${body}\n` : `<p>${esc(co)} aún no ha registrado proyectos.</p>\n`)
       + '</body>\n</html>\n';
   }
+  function kbHtmlCursos(co, projs, docsByKey) {
+    // igual que los proyectos: cada dato lleva el nombre del curso, porque GHL parte el texto en trozos
+    const body = projs.map((x, i) => {
+      const docs = docsByKey.get(`${x.qid}#${x.uid}`) || [];
+      const n = esc(T(x.project.name) || '(sin nombre)');
+      return `<section>\n<h2>Curso ${i + 1}: ${n}</h2>\n`
+        + CURSO.lines(x.project).map(([l, v]) => `<p>${n} — ${esc(l)}: ${esc(v)}</p>\n`).join('')
+        + (docs.length ? `<p>${n} — ${docs.length > 1 ? 'Documentos que se pueden enviar al interesado' : 'Documento que se puede enviar al interesado'}: ${docs.map((d) => `${d.code} (${esc(docTxt(d))})`).join('; ')}</p>\n` : '')
+        + '</section>';
+    }).join('\n');
+    return `<!doctype html>\n<html lang="es">\n<head>\n<meta charset="utf-8">\n<title>Cursos de ${esc(co)}</title>\n</head>\n<body>\n<h1>Cursos de ${esc(co)}</h1>\n`
+      + (projs.length ? `<p>Información de los cursos y programas de ${esc(co)}. Total de cursos: ${projs.length}.</p>\n${body}\n` : `<p>${esc(co)} aún no ha registrado cursos.</p>\n`)
+      + '</body>\n</html>\n';
+  }
+  function cursoText(p, n) {
+    return [`Curso ${n}: ${T(p.name) || '(sin nombre)'}`, ...CURSO.lines(p).map(([l, v]) => `${l}: ${v}`), ...((p.links || []).length ? [`Enlaces: ${p.links.join(', ')}`] : [])].join('\n');
+  }
   function projectText(p, n) {
     const units = (p.units || []).filter((u) => T(u.type) || T(u.price) || T(u.size) || T(u.note)).map((u) => `   • ${T(u.type) || '?'} — ${T(u.price) || '?'} — ${T(u.size) || '?'}${T(u.note) ? ' — Nota: ' + T(u.note) : ''}`);
     const am = [...(p.amenities || []), p.amenities_other].map(T).filter(Boolean).join(', ');
@@ -297,7 +321,7 @@ module.exports = function (ctx) {
   app.get('/kb/:token', async (req, res) => {
     const t = req.params.token;
     if (!/^[A-Za-z0-9_-]{20,64}$/.test(t)) return res.status(404).type('text/plain').send('No disponible');
-    const c = (await pool.query('SELECT id, name, company, kb_docs FROM clients WHERE kb_token=$1', [t])).rows[0];
+    const c = (await pool.query('SELECT id, name, company, kb_docs, biz_type FROM clients WHERE kb_token=$1', [t])).rows[0];
     if (!c) return res.status(404).type('text/plain').send('No disponible');
     res.set('Cache-Control', 'no-cache');
     res.type('html').send(await kbHtml(c));
@@ -449,7 +473,7 @@ module.exports = function (ctx) {
       WHERE r.client_id=$1 AND left(s.slug,2)<>'__' AND s.published ORDER BY r.started_at`, [c.id])).rows;
     const faqs = (await pool.query("SELECT * FROM client_faqs WHERE client_id=$1 AND sync_state<>'delete' ORDER BY id", [c.id])).rows.map(faqRow);
     const mem = req.memberId ? (await pool.query('SELECT name, email FROM client_members WHERE id=$1 AND client_id=$2', [req.memberId, c.id])).rows[0] : null;
-    res.json({ admin: !!(readToken(cookies(req).enc_perfil) || {}).adm, name: (mem && mem.name) || c.name, company: c.company || '', email: mem ? mem.email : c.email, surveys, faqs, faqMax: FAQ_MAX,
+    res.json({ admin: !!(readToken(cookies(req).enc_perfil) || {}).adm, name: (mem && mem.name) || c.name, company: c.company || '', email: mem ? mem.email : c.email, bizType: c.biz_type || 'inmobiliaria', surveys, faqs, faqMax: FAQ_MAX,
       connected: !!(c.ghl_token_enc && c.ghl_kb_id), syncedAt: c.kb_synced_at, syncError: !!c.kb_error, pendingSync: !!c.kb_dirty_at });
   });
   function faqInput(body) {
@@ -487,7 +511,7 @@ module.exports = function (ctx) {
   /* ---------- panel de administración: clientes y conexión con GHL ---------- */
   app.get('/api/admin/clients', adminAuth, async (req, res) => {
     setBase(baseUrl(req));
-    const { rows } = await pool.query(`SELECT c.id, c.name, c.company, c.email, c.created_at, (c.ghl_token_enc IS NOT NULL AND c.ghl_kb_id IS NOT NULL) AS connected,
+    const { rows } = await pool.query(`SELECT c.id, c.name, c.company, c.email, c.created_at, c.biz_type, (c.ghl_token_enc IS NOT NULL AND c.ghl_kb_id IS NOT NULL) AS connected,
       c.kb_synced_at, c.kb_error, c.kb_dirty_at,
       (SELECT count(*)::int FROM responses r JOIN surveys s ON s.id=r.survey_id WHERE r.client_id=c.id AND left(s.slug,2)<>'__') AS surveys,
       (SELECT count(*)::int FROM client_faqs f WHERE f.client_id=c.id AND f.sync_state<>'delete') AS faqs
@@ -501,18 +525,18 @@ module.exports = function (ctx) {
     const token = await ensureKbToken(id);
     const allProjs = await clientProjects(id);
     const projs = allProjs.filter((x) => !isBlank(x.project));
-    const keyToProj = new Map(allProjs.map((x, i) => [`${x.qid}#${x.uid}`, T(x.project.name) || `Proyecto ${i + 1}`]));
+    const keyToProj = new Map(allProjs.map((x, i) => [`${x.qid}#${x.uid}`, T(x.project.name) || `${unitName(c)} ${i + 1}`]));
     const docRows = (await pool.query(`SELECT f.id, f.question_id, f.filename, f.size, f.orig_size, f.description FROM files f JOIN responses r ON r.id=f.response_id
       WHERE r.client_id=$1 AND f.question_id LIKE '%#%' ORDER BY f.id`, [id])).rows.filter((f) => keyToProj.has(f.question_id));
     const groupOf = new Map(); for (const g of groupDocs(docRows.filter((f) => T(f.description)))) for (const f of g.files) groupOf.set(f.id, g.code);
     const faqs = (await pool.query("SELECT * FROM client_faqs WHERE client_id=$1 AND sync_state<>'delete' ORDER BY id", [id])).rows;
     return {
-      client: { id: c.id, name: c.name, company: c.company || '', email: c.email },
+      client: { id: c.id, name: c.name, company: c.company || '', email: c.email, bizType: c.biz_type || 'inmobiliaria' },
       members: (await pool.query('SELECT id, email, name, created_at FROM client_members WHERE client_id=$1 ORDER BY id', [id])).rows,
       ghl: { hasToken: !!c.ghl_token_enc, locationId: c.ghl_location_id || '', kbId: c.ghl_kb_id || '', connected: !!(c.ghl_token_enc && c.ghl_kb_id), syncedAt: c.kb_synced_at, error: c.kb_error, dirty: !!c.kb_dirty_at, kbDocs: !!c.kb_docs },
       docs: docRows.map((f) => ({ id: f.id, code: groupOf.get(f.id) || `DOC-${f.id}`, filename: f.filename, size: Number(f.size), origSize: f.orig_size ? Number(f.orig_size) : null, description: f.description || '', project: keyToProj.get(f.question_id) })),
       kbUrl: `${publicBase()}/kb/${token}`,
-      projects: projs.map((x, i) => ({ origin: x.slug === PROFILE_SLUG ? 'Perfil' : x.title, text: projectText(x.project, i + 1) })),
+      projects: projs.map((x, i) => ({ origin: x.slug === PROFILE_SLUG ? 'Perfil' : x.title, text: isAcad(c) ? cursoText(x.project, i + 1) : projectText(x.project, i + 1) })),
       faqs: faqs.map((f) => ({ id: f.id, question: f.question, answer: f.answer, state: f.sync_state, error: f.sync_error })),
       agent: await agentInfo(req, id),
     };
@@ -520,6 +544,15 @@ module.exports = function (ctx) {
   app.get('/api/admin/clients/:id', adminAuth, async (req, res) => {
     const d = await clientDetail(req, req.params.id); if (!d) return res.status(404).json({ error: 'No existe' });
     res.json(d);
+  });
+  // tipo de negocio del cliente: cambia las etiquetas (Proyectos ↔ Cursos), la ficha y la página para el Web crawler
+  app.put('/api/admin/clients/:id/tipo', adminAuth, async (req, res) => {
+    const t = String(req.body.bizType || '');
+    if (!['inmobiliaria', 'academia'].includes(t)) return res.status(400).json({ error: 'Tipo no válido.' });
+    const r = await pool.query('UPDATE clients SET biz_type=$1 WHERE id=$2 RETURNING id', [t, req.params.id]);
+    if (!r.rowCount) return res.status(404).json({ error: 'No existe' });
+    markKbDirty(Number(req.params.id)).catch(() => {});
+    res.json({ ok: true });
   });
   // guardar credenciales de la subcuenta, probar y elegir la base de conocimientos
   app.put('/api/admin/clients/:id/ghl', adminAuth, async (req, res) => {
@@ -621,7 +654,8 @@ module.exports = function (ctx) {
   // documentos que el agente puede enviar: archivos con descripción, de los proyectos de este cliente
   async function sendableDocs(clientId) {
     const projs = await clientProjects(clientId);
-    const names = new Map(projs.map((x, i) => [`${x.qid}#${x.uid}`, T(x.project.name) || `Proyecto ${i + 1}`]));
+    const cl = (await pool.query('SELECT biz_type FROM clients WHERE id=$1', [clientId])).rows[0];
+    const names = new Map(projs.map((x, i) => [`${x.qid}#${x.uid}`, T(x.project.name) || `${unitName(cl)} ${i + 1}`]));
     const { rows } = await pool.query(`SELECT f.id, f.filename, f.mime, f.size, f.description, f.question_id, f.s3_key FROM files f JOIN responses r ON r.id=f.response_id
       WHERE r.client_id=$1 AND f.question_id LIKE '%#%' AND length(trim(coalesce(f.description,'')))>0 ORDER BY f.id`, [clientId]);
     return groupDocs(rows.filter((f) => names.has(f.question_id))).map((g) => ({ ...g, ids: new Set(g.files.map((f) => f.id)), project: names.get(g.question_id), set: new Set([...toks(g.description), ...toks(names.get(g.question_id))]) }));

@@ -165,6 +165,8 @@ async function initDb() {
     CREATE UNIQUE INDEX IF NOT EXISTS responses_share_token_idx ON responses (share_token) WHERE share_token IS NOT NULL;
     ALTER TABLE files ALTER COLUMN data DROP NOT NULL;
     ALTER TABLE files ALTER COLUMN size TYPE BIGINT;
+    ALTER TABLE surveys ADD COLUMN IF NOT EXISTS biz_type TEXT;
+    CREATE TABLE IF NOT EXISTS app_flags (k TEXT PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now());
   `);
   // sembrar el cuestionario inicial (Ventas Automatizadas) si no hay ninguno
   const { rows } = await pool.query('SELECT count(*)::int AS n FROM surveys');
@@ -178,8 +180,22 @@ async function initDb() {
       console.log('Cuestionario inicial creado: /s/ventas-automatizadas');
     }
   }
+  // cuestionario para academias: se crea una sola vez (si después lo borran, no vuelve a aparecer)
+  if (!(await pool.query("SELECT 1 FROM app_flags WHERE k='seed_academias'")).rowCount) {
+    const seedPath = path.join(__dirname, 'seed-academias.json');
+    if (fs.existsSync(seedPath) && !(await pool.query("SELECT 1 FROM surveys WHERE slug='ventas-academias'")).rowCount) {
+      const seed = JSON.parse(fs.readFileSync(seedPath, 'utf8'));
+      await pool.query('INSERT INTO surveys (slug,title,schema,thanks_message,biz_type) VALUES ($1,$2,$3,$4,$5)', [
+        'ventas-academias', seed.title, { items: withIds(seed.items) }, '¡Listo, gracias! Recibimos tus respuestas y nos pondremos en contacto contigo.', 'academia',
+      ]);
+      console.log('Cuestionario para academias creado: /s/ventas-academias');
+    }
+    await pool.query("INSERT INTO app_flags (k) VALUES ('seed_academias') ON CONFLICT DO NOTHING");
+  }
   await profile.init();
 }
+const BIZ_TYPES = ['inmobiliaria', 'academia'];
+const bizOf = (v) => (BIZ_TYPES.includes(v) ? v : null);
 function withIds(items) {
   let n = 0;
   return items.map((it) => (it.kind === 'question' && !it.id ? { ...it, id: 'q' + ++n + '_' + crypto.randomBytes(2).toString('hex') } : it));
@@ -213,7 +229,7 @@ app.post('/api/s/:slug/start', async (req, res) => {
     let client = found && found.client; const member = found && found.member;
     if (!client) {
       if (!name) return res.json({ needName: true });
-      client = (await pool.query('INSERT INTO clients (email,name) VALUES ($1,$2) RETURNING *', [email, name.slice(0, 120)])).rows[0];
+      client = (await pool.query('INSERT INTO clients (email,name,biz_type) VALUES ($1,$2,$3) RETURNING *', [email, name.slice(0, 120), bizOf(s.biz_type) || 'inmobiliaria'])).rows[0];
     }
     const r = (await pool.query(
       `INSERT INTO responses (survey_id, client_id) VALUES ($1,$2)
@@ -227,7 +243,8 @@ app.post('/api/s/:slug/start', async (req, res) => {
 
 async function responsePayload(s, r) {
   const files = (await pool.query('SELECT id, question_id, filename, size, description FROM files WHERE response_id=$1 ORDER BY id', [r.id])).rows;
-  return { survey: publicSurvey(s), answers: r.answers, step: r.step, status: r.status, files };
+  const c = (await pool.query('SELECT biz_type FROM clients WHERE id=$1', [r.client_id])).rows[0];
+  return { survey: publicSurvey(s), answers: r.answers, step: r.step, status: r.status, files, bizType: bizOf(s.biz_type) || (c && c.biz_type) || 'inmobiliaria' };
 }
 
 // Autenticación del cliente por cookie
@@ -264,7 +281,7 @@ app.put('/api/s/:slug/answers', clientAuth, async (req, res) => {
   const answers = req.body.answers && typeof req.body.answers === 'object' ? req.body.answers : {};
   if (req.virtual) {
     try { const revs = await profile.virtualSave(req.client.id, answers.proyectos, req.body.removed, req.body.base); return res.json({ ok: true, savedAt: new Date().toISOString(), revs }); }
-    catch (e) { if (e && e.code === 'stale') return res.status(409).json({ code: 'stale', error: 'Este proyecto se modificó desde otro lugar (otra pestaña, otro dispositivo o el administrador). No se guardó nada para no pisar los cambios más nuevos. Recarga la página para ver la versión actual.' }); throw e; }
+    catch (e) { if (e && e.code === 'stale') return res.status(409).json({ code: 'stale', error: 'Esta ficha se modificó desde otro lugar (otra pestaña, otro dispositivo o el administrador). No se guardó nada para no pisar los cambios más nuevos. Recarga la página para ver la versión actual.' }); throw e; }
   }
   const step = Number.isInteger(req.body.step) ? req.body.step : req.resp.step;
   // se mezcla con lo existente para que un guardado atrasado no borre respuestas
@@ -401,7 +418,7 @@ app.get('/api/admin/me', adminAuth, (req, res) => res.json({ ok: true, email: AD
 
 app.get('/api/admin/surveys', adminAuth, async (req, res) => {
   const { rows } = await pool.query(`
-    SELECT s.id, s.slug, s.title, s.published, s.created_at,
+    SELECT s.id, s.slug, s.title, s.published, s.created_at, s.biz_type,
       count(r.id)::int AS total,
       count(r.id) FILTER (WHERE r.status='completed')::int AS completed
     FROM surveys s LEFT JOIN responses r ON r.survey_id=s.id WHERE left(s.slug,2) <> '__' GROUP BY s.id ORDER BY s.created_at DESC`);
@@ -424,6 +441,7 @@ app.get('/api/admin/surveys/:id', adminAuth, async (req, res) => {
 });
 app.put('/api/admin/surveys/:id', adminAuth, async (req, res) => {
   const { title, slug, schema, thanks_message, published } = req.body;
+  const biz = 'biz_type' in req.body ? bizOf(req.body.biz_type) : undefined;
   const cur = (await pool.query('SELECT * FROM surveys WHERE id=$1', [req.params.id])).rows[0];
   if (!cur) return res.status(404).json({ error: 'No existe' });
   const newSlug = slug ? slugify(slug) : cur.slug;
@@ -431,8 +449,8 @@ app.put('/api/admin/surveys/:id', adminAuth, async (req, res) => {
   if (dup) return res.status(400).json({ error: 'Ese enlace ya está en uso.' });
   const items = schema && Array.isArray(schema.items) ? withIds(schema.items) : cur.schema.items;
   const { rows } = await pool.query(
-    'UPDATE surveys SET title=$1, slug=$2, schema=$3, thanks_message=$4, published=$5 WHERE id=$6 RETURNING *',
-    [title ?? cur.title, newSlug, { items }, thanks_message ?? cur.thanks_message, published ?? cur.published, cur.id]);
+    'UPDATE surveys SET title=$1, slug=$2, schema=$3, thanks_message=$4, published=$5, biz_type=$6 WHERE id=$7 RETURNING *',
+    [title ?? cur.title, newSlug, { items }, thanks_message ?? cur.thanks_message, published ?? cur.published, biz === undefined ? cur.biz_type : biz, cur.id]);
   res.json(rows[0]);
 });
 app.delete('/api/admin/surveys/:id', adminAuth, async (req, res) => {
@@ -451,7 +469,7 @@ app.get('/api/admin/surveys/:id/responses', adminAuth, async (req, res) => {
 });
 app.get('/api/admin/responses/:id', adminAuth, async (req, res) => {
   const r = (await pool.query(
-    `SELECT r.*, c.name, c.email, s.title, s.schema, s.slug FROM responses r
+    `SELECT r.*, c.name, c.email, s.title, s.schema, s.slug, COALESCE(s.biz_type, c.biz_type, 'inmobiliaria') AS "bizType" FROM responses r
      JOIN clients c ON c.id=r.client_id JOIN surveys s ON s.id=r.survey_id WHERE r.id=$1`, [req.params.id])).rows[0];
   if (!r) return res.status(404).json({ error: 'No existe' });
   r.files = (await pool.query('SELECT id, question_id, filename, size, description FROM files WHERE response_id=$1 ORDER BY id', [r.id])).rows;
@@ -515,7 +533,7 @@ const noIndex = (res) => { res.set('X-Robots-Tag', 'noindex, nofollow'); res.set
 async function sharedResponse(token) {
   if (!validToken(token)) return null;
   return (await pool.query(
-    `SELECT r.id, r.status, r.answers, r.started_at, r.updated_at, r.completed_at, c.name, s.title, s.schema
+    `SELECT r.id, r.status, r.answers, r.started_at, r.updated_at, r.completed_at, c.name, s.title, s.schema, COALESCE(s.biz_type, c.biz_type, 'inmobiliaria') AS "bizType"
      FROM responses r JOIN clients c ON c.id=r.client_id JOIN surveys s ON s.id=r.survey_id WHERE r.share_token=$1`, [token])).rows[0] || null;
 }
 app.get('/api/share/:token', async (req, res) => {

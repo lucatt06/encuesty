@@ -8,8 +8,14 @@
       return [`Proyecto ${i + 1 + off}: ${p.name || '(sin nombre)'}`, `Ubicación: ${p.location || ''}`, `Tipo: ${p.type || ''}`, `Unidades: ${units}`, `Entrega: ${p.delivery || ''}`, `Plan de pago: ${p.payment || ''}`, `Amenidades: ${am}`, `Notas: ${p.notes || ''}`].join(sep.in);
     }).join(sep.out);
   }
+  // academias: la ficha es un curso (necesita /static/curso.js cargado antes)
+  function fmtCurso(p, n) {
+    if (!p || !(p.name || p.type || p.location || p.duration)) return '';
+    return [`Curso ${n}: ${p.name || '(sin nombre)'}`, ...window.CURSO.lines(p).map(([l, v]) => `${l}: ${v}`)].join('\n');
+  }
   // Devuelve el HTML de todas las respuestas de un cliente. fileUrl(id) da la dirección de descarga de cada archivo.
   window.renderResponseHtml = function (r, fileUrl) {
+  const acad = r.bizType === 'academia' && window.CURSO, w = acad ? 'curso' : 'proyecto', W = acad ? 'Curso' : 'Proyecto';
   let out = '';
     for (const it of r.schema.items) {
       if (it.kind === 'section') out += `<div class="sec">${esc(it.title)}</div>`;
@@ -19,10 +25,10 @@
           const prs = Array.isArray(a) ? a : [];
           const blocks = prs.map((pr, n) => {
             const fl = r.files.filter(f => f.question_id === it.id + '#' + pr.id).map(f => `<div><a href="${fileUrl(f.id)}">📎 ${esc(f.filename)}${f.description ? ' — ' + esc(f.description) : ''}</a></div>`).join('');
-            const t = fmtProjectsAdmin([pr], { in: '\n', out: '' }, n);
+            const t = acad ? fmtCurso(pr, n + 1) : fmtProjectsAdmin([pr], { in: '\n', out: '' }, n);
             const lk = (pr.links || []).map(l => `<div><a href="${esc(l)}" target="_blank" rel="noopener">🔗 ${esc(l)}</a></div>`).join('');
             if (!t && !fl && !lk) return '';
-            return `<div style="margin-bottom:12px">${esc(t || 'Proyecto ' + (n + 1) + ' (sin datos)')}${fl ? '<div class="muted" style="margin-top:4px">Archivos del proyecto:</div>' + fl : ''}${lk ? '<div class="muted" style="margin-top:4px">Enlaces del proyecto:</div>' + lk : ''}</div>`;
+            return `<div style="margin-bottom:12px">${esc(t || W + ' ' + (n + 1) + ' (sin datos)')}${fl ? `<div class="muted" style="margin-top:4px">Archivos del ${w}:</div>` + fl : ''}${lk ? `<div class="muted" style="margin-top:4px">Enlaces del ${w}:</div>` + lk : ''}</div>`;
           }).filter(Boolean).join('');
           out += `<div class="ans"><div class="l">${esc(it.label)}</div><div class="a">${blocks || '<span class="muted">— sin respuesta —</span>'}</div></div>`; continue; }
         let txt = Array.isArray(a) ? a.join('\n') : (a && typeof a === 'object' ? [a, ...(a.extra || [])].map((x, i) => [x.q ? (i ? 'Pregunta adicional ' + i + ': ' : 'Pregunta: ') + x.q : '', x.a ? 'Respuesta: ' + x.a : ''].filter(Boolean).join(' / ')).filter(Boolean).join('\n\n') : (a ?? ''));
