@@ -9,6 +9,9 @@ const PORT = process.env.PORT || 3000;
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const SECRET = process.env.SESSION_SECRET || crypto.createHash('sha256').update('encuesty:' + ADMIN_PASSWORD).digest('hex');
+// Usuario de solo lectura (para los agentes de IA): ve la lista de respuestas y las abre; no edita, borra, descarga ni comparte.
+const READER_EMAIL = (process.env.READER_EMAIL || '').trim().toLowerCase();
+const READER_PASSWORD = process.env.READER_PASSWORD || '';
 const MAX_FILE_MB = Number(process.env.MAX_FILE_MB || 50); // solo aplica sin bucket S3 (desarrollo local)
 const APP_URL = (process.env.APP_URL || '').replace(/\/$/, '');
 
@@ -401,22 +404,38 @@ app.post('/api/s/:slug/complete', clientAuth, async (req, res) => {
 function adminAuth(req, res, next) {
   const t = readToken(cookies(req).enc_admin);
   if (t && t.admin && t.exp > Date.now()) return next();
+  if (isReader(t)) return res.status(403).json({ error: 'Este usuario es de solo lectura.' });
   res.status(401).json({ error: 'No autorizado' });
 }
+// huella de la clave del lector: si cambias READER_PASSWORD en Railway, sus sesiones abiertas dejan de servir
+const readerKey = () => crypto.createHmac('sha256', SECRET).update('reader:' + READER_EMAIL + ':' + READER_PASSWORD).digest('hex').slice(0, 16);
+const isReader = (t) => !!(t && t.reader && t.exp > Date.now() && READER_PASSWORD && READER_EMAIL && t.k === readerKey());
+// rutas de solo lectura: las puede usar el administrador o el lector
+function readAuth(req, res, next) {
+  const t = readToken(cookies(req).enc_admin);
+  if (t && t.admin && t.exp > Date.now()) { req.role = 'admin'; return next(); }
+  if (isReader(t)) { req.role = 'reader'; return next(); }
+  res.status(401).json({ error: 'No autorizado' });
+}
+const sameSecret = (x, y) => crypto.timingSafeEqual(crypto.createHash('sha256').update(String(x)).digest(), crypto.createHash('sha256').update(String(y)).digest());
 app.post('/api/admin/login', (req, res) => {
   if (rateLimit('login:' + req.ip, 8, 15 * 60 * 1000)) return res.status(429).json({ error: 'Demasiados intentos. Espera 15 minutos.' });
   const email = String(req.body.email || '').trim().toLowerCase();
   const pw = String(req.body.password || '');
-  const a = crypto.createHash('sha256').update(pw).digest();
-  const b = crypto.createHash('sha256').update(ADMIN_PASSWORD).digest();
-  if (!ADMIN_PASSWORD || email !== ADMIN_EMAIL || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
-  setCookie(res, 'enc_admin', makeToken({ admin: true, exp: Date.now() + 7 * 864e5 }), 7);
-  res.json({ ok: true });
+  if (ADMIN_PASSWORD && email === ADMIN_EMAIL && sameSecret(pw, ADMIN_PASSWORD)) {
+    setCookie(res, 'enc_admin', makeToken({ admin: true, exp: Date.now() + 7 * 864e5 }), 7);
+    return res.json({ ok: true, role: 'admin' });
+  }
+  if (READER_PASSWORD && READER_EMAIL && email === READER_EMAIL && sameSecret(pw, READER_PASSWORD)) {
+    setCookie(res, 'enc_admin', makeToken({ reader: true, k: readerKey(), exp: Date.now() + 90 * 864e5 }), 90);
+    return res.json({ ok: true, role: 'reader' });
+  }
+  res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
 });
 app.post('/api/admin/logout', (req, res) => { setCookie(res, 'enc_admin', '', 0); res.json({ ok: true }); });
-app.get('/api/admin/me', adminAuth, (req, res) => res.json({ ok: true, email: ADMIN_EMAIL }));
+app.get('/api/admin/me', readAuth, (req, res) => res.json({ ok: true, role: req.role, email: req.role === 'reader' ? READER_EMAIL : ADMIN_EMAIL }));
 
-app.get('/api/admin/surveys', adminAuth, async (req, res) => {
+app.get('/api/admin/surveys', readAuth, async (req, res) => {
   const { rows } = await pool.query(`
     SELECT s.id, s.slug, s.title, s.published, s.created_at, s.biz_type,
       count(r.id)::int AS total,
@@ -434,7 +453,7 @@ app.post('/api/admin/surveys', adminAuth, async (req, res) => {
   const { rows } = await pool.query('INSERT INTO surveys (slug,title,schema) VALUES ($1,$2,$3) RETURNING *', [slug, title, { items }]);
   res.json(rows[0]);
 });
-app.get('/api/admin/surveys/:id', adminAuth, async (req, res) => {
+app.get('/api/admin/surveys/:id', readAuth, async (req, res) => {
   const s = (await pool.query('SELECT * FROM surveys WHERE id=$1', [req.params.id])).rows[0];
   if (!s) return res.status(404).json({ error: 'No existe' });
   res.json(s);
@@ -460,19 +479,20 @@ app.delete('/api/admin/surveys/:id', adminAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/admin/surveys/:id/responses', adminAuth, async (req, res) => {
+app.get('/api/admin/surveys/:id/responses', readAuth, async (req, res) => {
   const { rows } = await pool.query(
     `SELECT r.id, r.status, r.step, r.started_at, r.updated_at, r.completed_at, c.name, c.email,
        (SELECT count(*)::int FROM files f WHERE f.response_id=r.id) AS files, (r.share_token IS NOT NULL) AS shared
      FROM responses r JOIN clients c ON c.id=r.client_id WHERE r.survey_id=$1 ORDER BY r.updated_at DESC`, [req.params.id]);
   res.json({ responses: rows });
 });
-app.get('/api/admin/responses/:id', adminAuth, async (req, res) => {
+app.get('/api/admin/responses/:id', readAuth, async (req, res) => {
   const r = (await pool.query(
     `SELECT r.*, c.name, c.email, s.title, s.schema, s.slug, COALESCE(s.biz_type, c.biz_type, 'inmobiliaria') AS "bizType" FROM responses r
      JOIN clients c ON c.id=r.client_id JOIN surveys s ON s.id=r.survey_id WHERE r.id=$1`, [req.params.id])).rows[0];
   if (!r) return res.status(404).json({ error: 'No existe' });
   r.files = (await pool.query('SELECT id, question_id, filename, size, description FROM files WHERE response_id=$1 ORDER BY id', [r.id])).rows;
+  if (req.role === 'reader') delete r.share_token; // el lector no ve ni usa enlaces públicos
   res.json(r);
 });
 app.delete('/api/admin/responses/:id', adminAuth, async (req, res) => {

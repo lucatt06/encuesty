@@ -65,6 +65,8 @@ label.s{font-size:12px;color:var(--muted);display:block;margin:6px 0 2px}
 <script src="/static/campanas.js"></script>
 <script>
 const $ = document.getElementById('app');
+let ROLE = 'admin'; // 'reader' = usuario de solo lectura (agentes de IA)
+const RO = () => ROLE === 'reader';
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt = d => d ? new Date(d).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' }) : '—';
 async function api(path, opts = {}) {
@@ -87,19 +89,23 @@ function renderLogin(msg = '') {
   };
 }
 async function logout() { await fetch('/api/admin/logout', { method: 'POST' }); renderLogin(); }
-function hdr() { document.getElementById('hdr').innerHTML = '<a class="btn" href="#/">Cuestionarios</a> <a class="btn" href="#/clientes">Clientes</a> <button onclick="logout()">Salir</button>'; }
+function hdr() {
+  document.getElementById('hdr').innerHTML = RO() ? '<span class="pill off" style="background:#fff;opacity:.9">Solo lectura</span> <a class="btn" href="#/">Cuestionarios</a> <button onclick="logout()">Salir</button>'
+    : '<a class="btn" href="#/">Cuestionarios</a> <a class="btn" href="#/clientes">Clientes</a> <button onclick="logout()">Salir</button>';
+}
+const roNote = () => RO() ? '<div class="card" style="padding:12px 16px;margin-top:0"><b>Solo lectura.</b> <span class="muted">Este usuario puede ver la lista de respuestas y abrir cada una. No puede editar, borrar, descargar ni compartir.</span></div>' : '';
 
 /* ---------- lista de cuestionarios ---------- */
 async function viewList() {
   const { surveys, baseUrl } = await api('/surveys'); hdr();
-  $.innerHTML = `<div class="spread"><div><h1>Cuestionarios</h1><p class="muted">Cada cuestionario tiene su propio enlace para enviar a tus clientes.</p></div>
-    <div class="row"><button onclick="copy('${esc(baseUrl)}/mi-empresa',this)" title="Para tus clientes existentes: entran con su correo, su nombre y su empresa y llenan sus proyectos y preguntas frecuentes">Compartir enlace de Mi empresa</button>
-    <button class="primary" onclick="newSurvey()">+ Nuevo cuestionario</button></div></div>
+  $.innerHTML = roNote() + `<div class="spread"><div><h1>Cuestionarios</h1><p class="muted">Cada cuestionario tiene su propio enlace para enviar a tus clientes.</p></div>
+    ${RO() ? '' : `<div class="row"><button onclick="copy('${esc(baseUrl)}/mi-empresa',this)" title="Para tus clientes existentes: entran con su correo, su nombre y su empresa y llenan sus proyectos y preguntas frecuentes">Compartir enlace de Mi empresa</button>
+    <button class="primary" onclick="newSurvey()">+ Nuevo cuestionario</button></div>`}</div>
     ${surveys.map(s => `<div class="card"><div class="spread"><div>
       <h2>${esc(s.title)} <span class="pill ${s.published ? 'ok' : 'off'}">${s.published ? 'Activo' : 'Pausado'}</span>${s.biz_type === 'academia' ? ' <span class="pill acad">Academias</span>' : ''}</h2>
-      <div class="row"><span class="link">${esc(baseUrl)}/s/${esc(s.slug)}</span> <button class="sm" onclick="copy('${esc(baseUrl)}/s/${esc(s.slug)}',this)">Copiar enlace</button></div>
+      <div class="row"><span class="link">${esc(baseUrl)}/s/${esc(s.slug)}</span>${RO() ? '' : ` <button class="sm" onclick="copy('${esc(baseUrl)}/s/${esc(s.slug)}',this)">Copiar enlace</button>`}</div>
       <p class="muted" style="margin:8px 0 0">${s.total} cliente(s) · ${s.completed} completado(s) · ${s.total - s.completed} en curso</p></div>
-      <div class="row"><a class="btn primary" href="#/s/${s.id}">Respuestas</a><a class="btn" href="#/editar/${s.id}">Editar preguntas</a></div></div></div>`).join('') || '<div class="card muted">Aún no hay cuestionarios.</div>'}`;
+      <div class="row"><a class="btn primary" href="#/s/${s.id}">Respuestas</a>${RO() ? '' : `<a class="btn" href="#/editar/${s.id}">Editar preguntas</a>`}</div></div></div>`).join('') || '<div class="card muted">Aún no hay cuestionarios.</div>'}`;
 }
 function copy(t, b) { navigator.clipboard.writeText(t); const o = b.textContent; b.textContent = '¡Copiado!'; setTimeout(() => b.textContent = o, 1500); }
 async function newSurvey() {
@@ -112,22 +118,22 @@ async function newSurvey() {
 async function viewResponses(id) {
   const [{ responses }, s, list] = await Promise.all([api(`/surveys/${id}/responses`), api('/surveys/' + id), api('/surveys')]); hdr();
   const link = `${list.baseUrl}/s/${s.slug}`;
-  $.innerHTML = `<p><a href="#/" style="color:var(--brand)">← Cuestionarios</a></p><div class="spread"><div><h1>${esc(s.title)}</h1><div class="row"><span class="link">${esc(link)}</span><button class="sm" onclick="copy('${esc(link)}',this)">Copiar</button></div></div>
-    <a class="btn" href="/api/admin/surveys/${id}/export.csv">Descargar CSV</a></div><br>
+  $.innerHTML = roNote() + `<p><a href="#/" style="color:var(--brand)">← Cuestionarios</a></p><div class="spread"><div><h1>${esc(s.title)}</h1><div class="row"><span class="link">${esc(link)}</span>${RO() ? '' : `<button class="sm" onclick="copy('${esc(link)}',this)">Copiar</button>`}</div></div>
+    ${RO() ? '' : `<a class="btn" href="/api/admin/surveys/${id}/export.csv">Descargar CSV</a>`}</div><br>
     <div class="card" style="overflow:auto"><table><tr><th>Cliente</th><th>Correo</th><th>Estado</th><th>Paso</th><th>Archivos</th><th>Actualizado</th><th></th></tr>
-    ${responses.map(r => `<tr><td>${esc(r.name)}${r.shared ? ' <span title="Enlace público activo">🔗</span>' : ''}</td><td>${esc(r.email)}</td>
+    ${responses.map(r => `<tr><td>${esc(r.name)}${r.shared && !RO() ? ' <span title="Enlace público activo">🔗</span>' : ''}</td><td>${esc(r.email)}</td>
       <td><span class="pill ${r.status === 'completed' ? 'ok' : 'warn'}">${r.status === 'completed' ? 'Completado' : 'En curso'}</span></td>
       <td>${r.step + 1}</td><td>${r.files || ''}</td><td>${fmt(r.updated_at)}</td><td><a class="btn sm" href="#/respuestas/${r.id}">Ver</a></td></tr>`).join('') || '<tr><td colspan="7" class="muted">Todavía nadie ha abierto este cuestionario.</td></tr>'}</table></div>`;
 }
 async function viewResponse(id) {
   const r = await api('/responses/' + id); hdr();
-  const out = renderResponseHtml(r, id => '/api/admin/files/' + id);
-  $.innerHTML = `<p><a href="#/s/${r.survey_id}">← ${esc(r.title)}</a></p>
+  const out = renderResponseHtml(r, RO() ? null : id => '/api/admin/files/' + id); // lector: archivos sin enlace de descarga
+  $.innerHTML = roNote() + `<p><a href="#/s/${r.survey_id}">← ${esc(r.title)}</a></p>
     <div class="spread"><div><h1>${esc(r.name)}</h1><p class="muted">${esc(r.email)} · ${r.status === 'completed' ? 'Completado ' + fmt(r.completed_at) : 'En curso, última actividad ' + fmt(r.updated_at)}</p></div>
-    <button class="danger" onclick="delResp(${r.id},${r.survey_id})">Eliminar respuesta</button></div>
+    ${RO() ? '' : `<button class="danger" onclick="delResp(${r.id},${r.survey_id})">Eliminar respuesta</button>`}</div>
     <div id="sharebox"></div>
     <div class="card">${out}</div>`;
-  shareBox(r);
+  if (!RO()) shareBox(r);
 }
 function shareBox(r) {
   const box = document.getElementById('sharebox');
@@ -380,9 +386,10 @@ async function unlinkGhl(id) { if (confirm('¿Desconectar la subcuenta de GHL de
 async function route() {
   const h = location.hash.replace(/^#\/?/, '').split('/');
   try {
-    await api('/me');
+    ROLE = (await api('/me')).role || 'admin';
     if (h[0] === 's') return viewResponses(h[1]);
     if (h[0] === 'respuestas') return viewResponse(h[1]);
+    if (RO()) return viewList(); // el lector no entra al editor ni a Clientes
     if (h[0] === 'editar') return viewEdit(h[1]);
     if (h[0] === 'clientes') return viewClients();
     if (h[0] === 'cliente') return viewClient(h[1]);
